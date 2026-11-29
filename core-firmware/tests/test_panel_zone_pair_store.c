@@ -403,6 +403,57 @@ static void physical_39_and_maximum_save(void){
         (unsigned)OT_PZ_MAX_PIXELS,(unsigned)OT_PZ_MAX_PANELS_PER_OUTPUT,
         (unsigned)OT_PZ_MAX_ZONES_PER_OUTPUT,(unsigned)OT_PZ_MAX_RANGES_PER_ZONE);
 }
+/* Simulate reboot by discarding preview RAM and recovering from fake NVS.
+ * The same journal functions run on CORE; no physical power-cycle is claimed. */
+static void volatile_preview_vs_durable_power_cycle(void){
+    static fake_store_t store;
+    static ot_pz_controller_t base,next;
+    static ot_pz_preview_t live;
+    uint32_t seed=0x71ab93u;
+    for(unsigned lane=0;lane<OT_PZ_OUTPUTS;lane++){
+        for(unsigned trial=0;trial<17u;trial++){
+            seed=seed*1664525u+1013904223u;
+            const uint16_t pixels=trial==0u?100u:(uint16_t)(1u+seed%OT_PZ_MAX_PIXELS);
+            memset(&store,0,sizeof(store));
+            memset(&live,0,sizeof(live));
+            ot_pz_pair_store_io_t io=make_io(&store);
+            ot_pz_defaults(&base);
+            const uint16_t initial[OT_PZ_OUTPUTS]={1u,1u},fresh[OT_PZ_OUTPUTS]={2u,1u};
+            uint16_t saved[OT_PZ_OUTPUTS]={2u,1u};
+            saved[lane]++;
+            assert(ot_pz_pair_store_begin(&io,&workspace,&base,&base,initial,fresh,1u,0u,true,NULL,NULL));
+            assert(ot_pz_pair_store_finish(&io,&workspace,1u,NULL,NULL));
+            const unsigned writes=store.durable_writes;
+            for(unsigned attempt=0;attempt<2u;attempt++){
+                assert(ot_pz_preview_begin(&live,&base,lane,fresh[lane],fresh[lane],false,100u));
+                live.candidate.outputs[lane].active_pixels=pixels;
+                const ot_pz_range_update_t range={
+                    (uint16_t)(lane+1u),(uint16_t)(lane+1u),0u,0u,pixels,OT_OM_OFF
+                };
+                assert(ot_pz_preview_apply_updates(&live,lane,&range,1u,fresh[lane],fresh[lane],false,120u));
+                assert(live.candidate.outputs[lane].active_pixels==pixels);
+                assert(base.outputs[lane].active_pixels==0u);
+                assert(store.durable_writes==writes);
+                if(attempt==0u){
+                    memset(&live,0,sizeof(live));
+                    recover_expect(&io,NULL,&base,&base,false,false,1u,0u);
+                    assert(store.durable_writes==writes);
+                }
+            }
+            next=base;
+            next.outputs[lane]=live.candidate.outputs[lane];
+            assert(ot_pz_pair_store_begin(&io,&workspace,&base,&next,fresh,saved,2u,0u,false,NULL,NULL));
+            /* The durable intent may survive even if its GATT ACK is lost. */
+            memset(&live,0,sizeof(live));
+            recover_expect(&io,NULL,&base,&next,true,true,2u,0u);
+            assert(ot_pz_pair_store_finish(&io,&workspace,2u,NULL,NULL));
+            recover_expect(&io,NULL,&next,&next,false,false,2u,0u);
+            assert(next.outputs[lane].active_pixels==pixels);
+            assert(next.outputs[1u-lane].active_pixels==0u);
+        }
+    }
+    puts("PASS 34 fake-NVS reboot sequences: unsaved 100/random counts discarded, explicit Save survives ACK loss and reboot, other lane zero");
+}
 int main(void){
     assert(sizeof(workspace)<=16u*1024u);
     zeroed_crc_compatibility();
@@ -411,6 +462,7 @@ int main(void){
     durable_boundary_matrix();
     metadata_only_one_save_pair_recovery();
     physical_39_and_maximum_save();
+    volatile_preview_vs_durable_power_cycle();
     reset_marker_rejects_pending_intent();
     reset_marker_first_write_and_idempotence();
     reset_marker_and_fail_closed();
