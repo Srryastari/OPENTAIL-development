@@ -71,8 +71,8 @@ for(const required of [
 for(const required of [
   'class LiveBlePreview', 'private val intervalMs = 60L', 'handler.postDelayed(drain',
   'if (!armed) return', '!ble.canControl()', 'frame.effectId !in supportedIds()',
-  'frame.brightness.coerceIn(0,24)', 'frame.paletteId', 'ble.showContinuousFx(', 'ble.showContinuousTertiaryFx(',
-  'ble.canTertiaryFx()', 'fun stop()',
+  'frame.brightness.coerceIn(0,255)', 'frame.paletteId', 'ble.showContinuousFx(', 'ble.showContinuousTertiaryFx(',
+  'ble.canTertiaryFxFor(frame.effectId,frame.paletteId)', 'fun stop()',
   'handler.removeCallbacks(drain)', 'ble.stopShow()'
 ]) assert(preview.includes(required), 'Transient hardware preview regression: '+required);
 assert(compose.includes('Text("Bluetooth · " + ble.connectionPhase()') &&
@@ -97,6 +97,15 @@ assert(compose.includes('if (offlinePreview.value) return') &&
        'Preview Offline must not issue effect or frame capture commands');
 // Only palette values actually implemented by current CORE may be sent.
 // Selecting a local-only palette must stop any stale physical palette demo.
+// Both continuous opcodes carry exactly the authorized 8-bit range.
+const encoder=fs.readFileSync('android/app/src/main/java/com/opentail/android/ContinuousFxCommand.java','utf8');
+const tertiaryEncoder=fs.readFileSync('android/app/src/main/java/com/opentail/android/TertiaryFxCommand.java','utf8');
+assert((preview.match(/frame\.brightness\.coerceIn\(0,255\)/g)||[]).length===2 &&
+       !preview.includes('frame.brightness.coerceIn(0,24)') &&
+       encoder.includes('brightness<0||brightness>255') &&
+       encoder.includes('(byte)brightness') &&
+       tertiaryEncoder.includes('ContinuousFxCommand.encode('),
+       'Full-range Show brightness must survive both wire paths; no legacy clamp');
 const palette=fs.readFileSync('android/app/src/main/java/com/opentail/android/NativePaletteEngine.kt','utf8');
 assert(palette.includes('fun coreSupports(effectId: Int, paletteId: Int): Boolean') &&
        palette.includes('BleFxPalettePolicy.isWireCandidate(effectId, paletteId)') &&
@@ -113,24 +122,29 @@ assert(previewGate &&
        previewGate.includes('!NativePaletteEngine.coreSupports(effectId, paletteId)') &&
        previewGate.indexOf('!NativePaletteEngine.coreSupports(effectId, paletteId)') <
          previewGate.indexOf('livePreview.arm()') &&
-       previewGate.includes('livePreview.detach()') &&
+       previewGate.includes('livePreview.stop()') &&
        previewGate.includes('liveArmed.value = false') &&
        effectBlock.includes('previewCurrentEffect(id)') &&
-       compose.includes('NativePaletteEngine.corePreviewPalette(effectId, paletteId)'),
+       previewGate.includes('val paletteId = OfflinePreviewSettings.read(effectId)') &&
+       previewGate.includes('paletteId = paletteId, // Exact validated selection'),
   'Owner-triggered Effects preview must reject unsupported palettes before arming BLE without silent fallback');
 assert(compose.includes('supportedIds.value = emptySet() // never reuse another CORE\'s FX capability list'),
        'Disconnect must clear stale effect capability ownership');
 
 assert(compose.includes('if (!livePreview.isArmed())') &&
-       compose.includes('if (!ble.canControl() || supportedIds.value.isEmpty()) return'),
+       previewGate.includes('if (!ble.canControl()) return') &&
+       previewGate.includes('if (supportedIds.value.isEmpty()) {') &&
+       previewGate.includes('queuedShowPlayEffect=effectId') &&
+       previewGate.includes('ble.readFxCapabilities()') &&
+       previewGate.indexOf('if (!ble.canControl()) return') < previewGate.indexOf('livePreview.arm()'),
   'Owner-authorized live preview must retain secure gated arming; editor selection alone never starts live Show Mode.');
 assert(!compose.includes('Preview live on CORE bench') &&
        compose.includes('Every editor is live.'),
   'No optional Live Edit Mode toggle permitted in Android.');
 assert(!preview.includes('saveOutput(') && !preview.includes('fxPreset('),
   'Live FX preview cannot use NVS config or preset writes.');
-assert(compose.includes('if (liveArmed.value)') && compose.includes('livePreview.stop()'),
- 'Live hardware preview must STOP on activity background/exit.');
+assert(previewGate.includes('if (liveArmed.value)') && previewGate.includes('livePreview.stop()'),
+ 'Rejected current selection must stop obsolete physical playback; lifecycle detach remains separate.');
 assert(hardwareBlock.includes('fun adjustZone(') &&
        hardwareBlock.includes('fun adjustOutput(') &&
        hardwareBlock.includes('ValueSlider("Start pixel · zero-based"') &&
@@ -213,9 +227,9 @@ console.log('PASS: live authoring pixel/zone/trigger/effect contract; continuous
         !controllerEditor.includes('if(liveArmed.value && slot < 2)') &&
         controllerEditor.includes('if(key in setOf("speed","intensity","brightness"))') &&
         controllerEditor.includes('previewCurrentEffect(id)') &&
-        compose.includes('tertiary = if (TertiaryFxCommand.supported(effectId)') &&
+        compose.includes('tertiary = if (ShowSelectionGate.thirdApplies(effectId,paletteId)') &&
         preview.includes('ble.showContinuousTertiaryFx(') &&
-        preview.includes('ble.canTertiaryFx()'),
+        preview.includes('ble.canTertiaryFxFor(frame.effectId,frame.paletteId)'),
         'Authenticated effect edits must not require an already-armed preview');
  assert(compose.includes('liveChainMask.intValue = mask\n                                offlinePreview.value = false') &&
         compose.includes('liveZoneMask.intValue = mask\n                            offlinePreview.value = false') &&
