@@ -424,6 +424,11 @@ final class BleDiscovery {
     private volatile boolean panelReadPending=false;
     private volatile int panelReadKind=0,panelReadWatchLease=0;
     private volatile int panelStatusExpectedLane=-1;
+    // A delayed read cannot assume that a previous command still owns the
+    // firmware's shared lane selector. Select by read-only header first.
+    private boolean panelStatusNeedsSelection=false,panelSnapshotSelectOnly=false;
+    private int panelCancelLane=-1;
+    private long panelCancelSession=0;
     private int panelStatusReadRetries=0,panelStatusRetryLease=0;
     private volatile int panelSnapshotQueuedLane=-1;
     private volatile boolean panelSnapshotBusy=false,panelSnapshotWaitingWrite=false,
@@ -630,28 +635,12 @@ final class BleDiscovery {
         return canControl() && panelCapabilities!=null && panelCapabilities.supportsPreviewV2() &&
                panelPreviewStatus!=null && panelConfigCommand!=null && panelConfigReply!=null;
     }
-    /** BEGIN retains controller-wide identity preflight; expose the actual
-     * prerequisite rather than returning an unexplained false for 45 seconds. */
+    /** BEGIN requires the selected output's stable persistent baseline.
+     * Other output freshness is not a selected-output admission condition. */
     private String panelGeometryReadyBlocker(int lane) {
         if(lane<0||lane>1)return "invalid output";
         if(!canReadPanelPreview())return "Panel preview capability or authorization unavailable";
-        for(int i=0;i<2;i++) {
-            String output="O"+(i+1)+" ";
-            PanelPreviewProtocol.Status status=panelStatuses[i];
-            GeometryTransactionManager manager=panelGeometryManagers[i];
-            if(!panelSnapshotFresh[i]||panelConfirmedSnapshots[i]==null)return output+"snapshot stale";
-            if(!panelStatusFresh[i]||status==null)return output+"status stale";
-            if(manager==null)return output+"transaction manager unavailable";
-            if(manager.syncUncertain())return output+"synchronization uncertain: "+manager.lastError();
-            boolean idle=status.state==PanelPreviewProtocol.STATE_IDLE&&
-                status.sessionId==0&&manager.state()==GeometryTransactionManager.State.READY;
-            boolean retainedPreview=status.state==PanelPreviewProtocol.STATE_ACTIVE&&
-                status.sessionId!=0&&status.sessionId==manager.sessionId()&&status.leaseRemainingMs>0&&
-                manager.state()==GeometryTransactionManager.State.ACTIVE;
-            if(i==lane?!idle:!(idle||retainedPreview))
-                return output+"status="+status.state+" manager="+manager.state();
-        }
-        return null;
+        return panelIdleSaveBlocker(lane);
     }
     boolean panelGeometryReady(int lane) {return panelGeometryReadyBlocker(lane)==null;}
 
@@ -676,9 +665,8 @@ final class BleDiscovery {
            panelIdleRereadLane>=0||panelSnapshotBusy||panelSnapshotQueuedLane>=0||
            panelReadPending||panelReadQueued!=0||panelControlQueueBlocker()!=null||
            panelReconciliationPending)return false;
-        GeometryTransactionManager manager=panelGeometryManagers[lane];
-        if(manager!=null&&(manager.syncUncertain()||
-           manager.state()!=GeometryTransactionManager.State.READY))return false;
+        // A read-only authoritative repair may observe an uncertain manager;
+        // only correlated, stable status can restore READY.
         panelIdleRereadLane=lane;panelIdleRereadSnapshotReady=false;panelIdleRereadError=null;
         Log.i("OpenTailPanelSave","forced idle snapshot/status reread lane="+lane);
         if(readPanelLaneSnapshot(lane))return true;
@@ -723,7 +711,7 @@ final class BleDiscovery {
         if(panelPreviewControl==null)return new BeginBlocker("Panel control characteristic unavailable");
         if(mapping==null)return new BeginBlocker("preview mapping not prepared");
         try {
-            GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,
+            GeometryTransactionManager.validateSelectedMapping(lane,mapping,
                 panelConfirmedSnapshots.clone(),panelStatuses.clone());
         } catch(GeometryTransactionManager.IdlePixelCountMismatch mismatch) {
             return new BeginBlocker(mismatch.getMessage(),mismatch.lane);
@@ -731,7 +719,7 @@ final class BleDiscovery {
             return new BeginBlocker("geometry preflight: "+ex.getMessage());
         }
         PanelPreviewProtocol.Status status=panelStatuses[lane];
-        if(mapping.lane(lane).activePixels!=status.pixelCapacity&&
+        if(mapping.lane(lane).activePixels!=PanelPreviewProtocol.MapIdentity.parse(panelConfirmedSnapshots[lane]).activePixels&&
            !panelCapabilities.supportsLiveCapacity())return new BeginBlocker("firmware live capacity capability unavailable");
         GeometryTransactionManager.Snapshot confirmed=panelGeometryManagers[lane].lastConfirmed();
         if(confirmed==null||confirmed.revision!=panelConfirmedSnapshots[lane].activeRevision||
@@ -794,23 +782,22 @@ final class BleDiscovery {
         if(lane<0||lane>1||!panelGeometryReady(lane)||panelPreviewControl==null||
            mapping==null||panelControlQueued||panelControlWritePending||panelUpdateQueued||
            panelUpdateWritePending||panelCancelQueued)return false;
-        for(int i=0;i<2;i++)
-            if(!panelSnapshotFresh[i]||!panelStatusFresh[i]||
-               panelConfirmedSnapshots[i]==null||panelStatuses[i]==null)return false;
+        if(!panelSnapshotFresh[lane]||!panelStatusFresh[lane]||
+           panelConfirmedSnapshots[lane]==null||panelStatuses[lane]==null)return false;
         PanelPreviewProtocol.LaneSnapshot[] snapshots=panelConfirmedSnapshots.clone();
         PanelPreviewProtocol.Status[] statuses=panelStatuses.clone();
-        try {GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,snapshots,statuses);}
+        try {GeometryTransactionManager.validateSelectedMapping(lane,mapping,snapshots,statuses);}
         catch(IllegalArgumentException ex){notifyStatus("Panel geometry preflight rejected: "+ex.getMessage());return false;}
         PanelPreviewProtocol.Status status=statuses[lane];
         int desiredCapacity=mapping.lane(lane).activePixels;
-        if(desiredCapacity!=status.pixelCapacity&&
+        if(desiredCapacity!=PanelPreviewProtocol.MapIdentity.parse(snapshots[lane]).activePixels&&
            (panelCapabilities==null||!panelCapabilities.supportsLiveCapacity())){
             notifyStatus("Controller firmware does not support live capacity changes; update firmware, do not Save as a workaround");
             return false;
         }
         GeometryTransactionManager manager=panelGeometryManagers[lane];
         if(manager==null||manager.state()!=GeometryTransactionManager.State.READY||
-           status.state!=PanelPreviewProtocol.STATE_IDLE||status.sessionId!=0)return false;
+           !GeometryTransactionManager.noLiveSession(status))return false;
         GeometryTransactionManager.Snapshot confirmed=manager.lastConfirmed();
         if(confirmed==null||confirmed.revision!=snapshots[lane].activeRevision||
            !Arrays.equals(confirmed.wire,snapshots[lane].wire))return false;
@@ -893,6 +880,7 @@ final class BleDiscovery {
            status.state!=PanelPreviewProtocol.STATE_ACTIVE||
            status.sessionId!=manager.sessionId())return false;
         manager.markSynchronizationUncertain("Preview cancelled by owner");
+        panelCancelLane=lane;panelCancelSession=manager.sessionId();
         panelCancelPacket=PanelPreviewProtocol.cancel(lane,manager.sessionId());
         panelCancelQueued=true;pumpQueue();return true;
     }
@@ -1156,7 +1144,9 @@ final class BleDiscovery {
         pixelProbeLane=-1;pixelProbeWatchLease++;
         pixelProbeRequests.clear();pixelProbeQueuedOwner=null;pixelProbeRequestLease++;
         panelReadQueued=0;panelReadPending=false;panelReadKind=0;panelReadWatchLease++;
-        panelStatusExpectedLane=-1;panelStatusReadRetries=0;panelStatusRetryLease++;
+        panelStatusExpectedLane=-1;panelStatusNeedsSelection=false;panelSnapshotSelectOnly=false;
+        panelCancelLane=-1;panelCancelSession=0;
+        panelStatusReadRetries=0;panelStatusRetryLease++;
         panelSnapshotQueuedLane=-1;panelSnapshotBusy=false;panelSnapshotWaitingWrite=false;
         panelSnapshotWaitingRead=false;panelSnapshotAbortForStop=false;
         if(panelSaveBusy)panelSaveFinish(false,"Panel v4 Save interrupted; outcome uncertain",null);
@@ -2332,7 +2322,10 @@ final class BleDiscovery {
         connected = false;
         notifyStatus("Connecting to OpenTail BLE…");
         try {
-            gatt = device.connectGatt(activity, false, callback, BluetoothDevice.TRANSPORT_LE);
+            // API 26+ Handler overload: queue admission, callbacks and timers
+            // share the same main looper. No Binder/UI race on lane ownership.
+            gatt = device.connectGatt(activity, false, callback, BluetoothDevice.TRANSPORT_LE,
+                BluetoothDevice.PHY_LE_1M_MASK,ui);
             if(gatt==null){
                 connecting=false;
                 scanFallbackAllowed=false;
@@ -2585,6 +2578,13 @@ final class BleDiscovery {
     @SuppressWarnings("MissingPermission")
     private void startPanelRead() {
         final int kind=panelReadQueued;panelReadQueued=0;
+        if(kind==2&&panelStatusNeedsSelection&&panelStatusExpectedLane>=0) {
+            int lane=panelStatusExpectedLane;
+            panelStatusNeedsSelection=false;
+            startPanelSnapshot(lane,true);
+            return;
+        }
+        panelStatusNeedsSelection=false;
         final BluetoothGatt owner=gatt;
         BluetoothGattCharacteristic characteristic=kind==1?
             panelCapabilitiesCharacteristic:panelPreviewStatus;
@@ -2629,23 +2629,23 @@ final class BleDiscovery {
 
     private void panelRetryStatusRead(BluetoothGatt owner,int expectedLane) {
         if(panelStatusReadRetries>=3) {
+            if(panelIdleRereadLane==expectedLane)finishIdleSaveReread("wrong-lane/status retries exhausted");
+            GeometryTransactionManager manager=panelGeometryManagers[expectedLane];
+            if(manager!=null)manager.markSynchronizationUncertain("Selected-lane status retries exhausted");
             notifyStatus("CORE Panel status retries exhausted for output "+(expectedLane+1)+"; no live geometry ACK assumed");
+            recoverStalledGatt(owner,"Panel status correlation failed; reconnect without replay");
             return;
         }
         panelStatusReadRetries++;
-        final int lease=++panelStatusRetryLease;
-        ui.postDelayed(()->{
-            if(!stopped&&owner==gatt&&panelStatusRetryLease==lease&&
-               !panelReadPending&&panelReadQueued==0) {
-                panelStatusExpectedLane=expectedLane;
-                panelReadQueued=2;pumpQueue();
-            }
-        },250L);
+        // Reserve the next correlated read immediately; no delayed timer may
+        // lose the slot or retry against the other output's selector.
+        panelStatusExpectedLane=expectedLane;panelStatusNeedsSelection=true;
+        panelReadQueued=2;
     }
 
     private void panelStatusRead(BluetoothGatt owner,byte[] value,int status) {
-        if(owner!=gatt)return;
-        if(panelReadPending&&panelReadKind==2){panelReadPending=false;panelReadKind=0;panelReadWatchLease++;}
+        if(owner!=gatt||!panelReadPending||panelReadKind!=2)return;
+        panelReadPending=false;panelReadKind=0;panelReadWatchLease++;
         if(status!=BluetoothGatt.GATT_SUCCESS||value==null){
             int lane=panelStatusExpectedLane>=0?panelStatusExpectedLane:
                 (panelLastStatus!=null?panelLastStatus.lane:0);
@@ -2681,8 +2681,6 @@ final class BleDiscovery {
         if(panelStatusExpectedLane>=0&&current.lane!=panelStatusExpectedLane) {
             int expectedLane=panelStatusExpectedLane;
             panelStatusFresh[expectedLane]=false;
-            if(panelIdleRereadLane==expectedLane&&panelIdleRereadSnapshotReady)
-                finishIdleSaveReread("status.lane="+current.lane+" expected="+expectedLane);
             panelStatusExpectedLane=-1;
             Log.i("OpenTailPanelSave","stale status: requested lane="+expectedLane+
                 " observed lane="+current.lane+"; never ACK another output");
@@ -2702,7 +2700,16 @@ final class BleDiscovery {
         // when switching telemetry between O1 and O2.
         TelemetrySequenceWatchdog panelWatchdog=panelWatchdogs[current.lane];
         GeometryTransactionManager manager=panelGeometryManagers[current.lane];
-        if(manager!=null) {
+        PanelPreviewProtocol.LaneSnapshot paired=lastConfirmedPanelSnapshot(current.lane);
+        boolean verifiedRetirement=GeometryTransactionManager.retiredStatus(current)&&
+            GeometryTransactionManager.idleRecordBlocker(current.lane,paired,current,true)==null;
+        if(verifiedRetirement&&manager!=null&&manager.reconcile(current,
+           new GeometryTransactionManager.Snapshot(paired.lane,paired.activeRevision,paired.wire))) {
+            // No active lease, stable full snapshot, and no firmware fault:
+            // retire the local watchdog before it can re-latch a terminal state.
+            panelWatchdog=new TelemetrySequenceWatchdog();
+            panelWatchdogs[current.lane]=panelWatchdog;
+        } else if(manager!=null) {
             manager.observeStatus(current);
             if(manager.state()==GeometryTransactionManager.State.BEGINNING &&
                current.state==PanelPreviewProtocol.STATE_ACTIVE)manager.acceptBegin(current);
@@ -2726,8 +2733,7 @@ final class BleDiscovery {
             String mismatch=GeometryTransactionManager.idleRecordBlocker(current.lane,verified,current,true);
             // Rebase only a READY manager with no outstanding live transaction,
             // and only after the reread proves a stable persistent idle image.
-            if(mismatch==null&&manager!=null&&!manager.syncUncertain()&&
-               manager.state()==GeometryTransactionManager.State.READY&&manager.sessionId()==0) {
+            if(mismatch==null&&manager!=null&&GeometryTransactionManager.noLiveSession(current)) {
                 manager.reconcile(current,new GeometryTransactionManager.Snapshot(
                     verified.lane,verified.activeRevision,verified.wire));
             }
@@ -2735,8 +2741,7 @@ final class BleDiscovery {
         }
         panelNotify(current,decision);
 
-        if(manager!=null&&(!panelReconciliationPending||
-           panelReconciliationLane==current.lane)&&
+        if(manager!=null&&!panelReconciliationPending&&
            manager.state()==GeometryTransactionManager.State.RECONCILING) {
             if(!decision.requiresReconciliation)
                 decision=panelWatchdog.markReconciliationFailed(manager.lastError());
@@ -2796,6 +2801,7 @@ final class BleDiscovery {
             } else if(!stable&&panelReconciliationAttempts<1) {
                 panelReconciliationAttempts++;
                 panelReconciliationPending=true;
+                panelReconciliationLane=current.lane;
                 panelSnapshotQueuedLane=current.lane;
             } else if(reconciliationFailure!=null) {
                 panelNotify(current,reconciliationFailure);
@@ -2853,6 +2859,7 @@ final class BleDiscovery {
         }
         if(panelWatchdogs[current.lane].requiresCancelFor(current)) {
             if(panelCancelAttemptedSession!=current.sessionId) {
+                panelCancelLane=current.lane;panelCancelSession=current.sessionId;
                 panelCancelPacket=PanelPreviewProtocol.cancel(current.lane,current.sessionId);
                 panelCancelQueued=true;pumpQueue();return;
             }
@@ -2874,20 +2881,28 @@ final class BleDiscovery {
         final int lease=++panelPollLease[lane];
         final int attempt=++panelTransactionPollAttempts[lane];
         long delay=attempt<=40?200L:1000L;
-        ui.postDelayed(()->{
-            if(!stopped&&owner==gatt&&canControl()&&panelPollLease[lane]==lease&&
-               !panelReadPending&&panelReadQueued==0) {
-                panelStatusExpectedLane=lane;
-                panelReadQueued=2;pumpQueue();
-            }
-        },delay);
+        ui.postDelayed(()->panelPollWhenFree(owner,lane,lease),delay);
+    }
+    private void panelPollWhenFree(BluetoothGatt owner,int lane,int lease) {
+        if(stopped||owner!=gatt||!canControl()||panelPollLease[lane]!=lease)return;
+        GeometryTransactionManager manager=panelGeometryManagers[lane];
+        if(manager==null)return;
+        GeometryTransactionManager.State state=manager.state();
+        if(state==GeometryTransactionManager.State.READY||state==GeometryTransactionManager.State.ACTIVE)return;
+        if(panelSaveBusy||panelSnapshotBusy||panelSnapshotQueuedLane>=0||panelReadPending||
+           panelReadQueued!=0||panelControlQueueBlocker()!=null||panelIdleRereadLane>=0) {
+            ui.postDelayed(()->panelPollWhenFree(owner,lane,lease),200L);
+            return;
+        }
+        panelStatusExpectedLane=lane;panelStatusNeedsSelection=true;
+        panelReadQueued=2;pumpQueue();
     }
 
     @SuppressWarnings({"MissingPermission","deprecation"})
     private void startPanelCancel() {
         panelCancelQueued=false;
         if(gatt==null||panelPreviewControl==null||panelCancelPacket==null) {
-            panelCancelPacket=null;panelSnapshotQueuedLane=panelLastStatus==null?-1:panelLastStatus.lane;
+            panelCancelPacket=null;panelSnapshotQueuedLane=panelCancelLane;
             pumpQueue();return;
         }
         panelControlWritePending=true;panelCancelWaitingWrite=true;
@@ -2905,9 +2920,9 @@ final class BleDiscovery {
         } catch(SecurityException ex){notifyStatus("Panel preview CANCEL permission denied");}
         if(!started) {
             panelCancelWaitingWrite=false;panelControlWritePending=false;
-            if(panelLastStatus!=null)panelCancelAttemptedSession=panelLastStatus.sessionId;
+            panelCancelAttemptedSession=panelCancelSession;
             panelCancelPacket=null;
-            if(panelLastStatus!=null)panelSnapshotQueuedLane=panelLastStatus.lane;
+            if(panelCancelLane>=0)panelSnapshotQueuedLane=panelCancelLane;
             pumpQueue();return;
         }
         ui.postDelayed(()->{
@@ -3047,26 +3062,29 @@ final class BleDiscovery {
     private void panelCancelWritten(BluetoothGatt owner,int status) {
         if(owner!=gatt||!panelCancelWaitingWrite)return;
         panelCancelWaitingWrite=false;panelControlWritePending=false;
-        if(panelLastStatus!=null)panelCancelAttemptedSession=panelLastStatus.sessionId;
+        panelCancelAttemptedSession=panelCancelSession;
         panelCancelPacket=null;
         if(status!=BluetoothGatt.GATT_SUCCESS) {
             notifyStatus("CORE Panel preview CANCEL write failed: "+status);
-            if(panelLastStatus!=null)panelSnapshotQueuedLane=panelLastStatus.lane;
+            if(panelCancelLane>=0)panelSnapshotQueuedLane=panelCancelLane;
         } else {
-            if(panelLastStatus!=null)panelStatusExpectedLane=panelLastStatus.lane;
+            if(panelCancelLane>=0)panelStatusExpectedLane=panelCancelLane;
             panelReadQueued=2;
         }
         pumpQueue();
     }
 
     @SuppressWarnings({"MissingPermission","deprecation"})
-    private void startPanelSnapshot(int lane) {
+    private void startPanelSnapshot(int lane) {startPanelSnapshot(lane,false);}
+    private void startPanelSnapshot(int lane,boolean selectOnly) {
         if(!canReadPanelPreview()||gatt==null)return;
+        panelSnapshotSelectOnly=selectOnly;
         panelSnapshotBusy=true;panelSnapshotLane=lane;panelSnapshotPhase=0;
         panelSnapshotChunkLimit=layoutChunkLimit();
         panelSnapshotOffset=0;panelSnapshotHeader=null;panelSnapshotAbortForStop=false;
-        panelSnapshotFresh[lane]=false;panelStatusFresh[lane]=false;
-        panelSnapshotWire=new byte[PanelPreviewProtocol.MAP_BYTES];
+        if(!selectOnly)panelSnapshotFresh[lane]=false;
+        panelStatusFresh[lane]=false;
+        panelSnapshotWire=selectOnly?null:new byte[PanelPreviewProtocol.MAP_BYTES];
         panelSnapshotWrite(new byte[]{3,1,(byte)lane});
     }
 
@@ -3124,6 +3142,14 @@ final class BleDiscovery {
         try {
             if(panelSnapshotPhase==0) {
                 panelSnapshotHeader=PanelPreviewProtocol.SnapshotHeader.parse(value,panelSnapshotLane);
+                if(panelSnapshotSelectOnly) {
+                    // Header ACK proves selection; do not download the entire
+                    // 667-byte image merely to poll a transaction.
+                    panelSnapshotSelectOnly=false;panelSnapshotBusy=false;
+                    panelSnapshotHeader=null;panelSnapshotWire=null;panelSnapshotWatchLease++;
+                    panelStatusExpectedLane=panelSnapshotLane;
+                    panelStatusNeedsSelection=false;panelReadQueued=2;pumpQueue();return;
+                }
                 panelSnapshotPhase=1;panelSnapshotOffset=0;
                 panelSnapshotReadNextChunk();return;
             }
@@ -3224,6 +3250,7 @@ final class BleDiscovery {
     private void panelSnapshotFail(String message) {
         panelSnapshotBusy=false;panelSnapshotWaitingWrite=false;panelSnapshotWaitingRead=false;
         panelSnapshotAbortForStop=false;
+        panelSnapshotSelectOnly=false;
         if(panelIdleRereadLane==panelSnapshotLane)finishIdleSaveReread(message);
         if(panelSnapshotLane>=0&&panelSnapshotLane<2) {
             panelSnapshotFresh[panelSnapshotLane]=false;
