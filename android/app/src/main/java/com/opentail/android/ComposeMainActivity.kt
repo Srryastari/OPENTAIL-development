@@ -204,7 +204,12 @@ class ComposeMainActivity : ComponentActivity() {
         storeActiveLaneState()
         for(lane in 0..1) {
             activateLaneState(lane)
-            if(panelGeometryMapping!=null)pumpPanelGeometry()
+            // Save owns admission for its selected lane until it chooses
+            // verified idle geometry or a real preview BEGIN.
+            if(panelGeometryMapping!=null &&
+                !panelSaveSubmittedDrafts.containsKey(lane) &&
+                !(panelSaveQueuedLane==lane&&!panelGeometryBeginRequested[lane]))
+                pumpPanelGeometry()
         }
         activateLaneState(selected)
     }
@@ -2257,8 +2262,7 @@ class ComposeMainActivity : ComponentActivity() {
         return base.withLane(lane,GeometryTransactionManager.fromV4SaveCandidate(lane,bytes))
     }
 
-    private fun startPanelGeometryPreview() {
-        val lane=captureOutput.intValue
+    private fun startPanelGeometryPreview(lane:Int=captureOutput.intValue) {
         activateLaneState(lane)
         if(panelGeometryMapping!=null) {
             panelGeometryMessage.value="A CORE shadow preview is already active; continue editing or Commit/Cancel it"
@@ -2272,7 +2276,7 @@ class ComposeMainActivity : ComponentActivity() {
         }
         if(!ble.panelGeometryReady(lane)) {
             panelGeometryMessage.value="Selected output needs a fresh idle v4 status; other output playback remains active."
-            refreshPanelGeometry()
+            ble.refreshStalePanelPrerequisite(lane,true)
             return
         }
         try {
@@ -2409,10 +2413,12 @@ class ComposeMainActivity : ComponentActivity() {
     }
 
     private fun queuedSaveTimedOut(lane:Int, step:String):Boolean {
-        tracePanelSave(lane,step)
+        val detail=if(step=="durable Save transport admission")
+            step+": "+ble.panelSaveTransportBlocker() else step
+        tracePanelSave(lane,detail)
         if(SystemClock.elapsedRealtime()-panelSaveQueuedStartedMs < panelSaveAckTimeoutMs)
             return false
-        endQueuedSaveWithoutWrite(lane,step+" timed out waiting for controller acknowledgement")
+        endQueuedSaveWithoutWrite(lane,detail+" timed out waiting for controller acknowledgement")
         return true
     }
 
@@ -2431,21 +2437,60 @@ class ComposeMainActivity : ComponentActivity() {
             endQueuedSaveWithoutWrite(lane,"controller disconnected or queued request unavailable")
             return
         }
-        if(panelGeometryMapping!=null) {
-            if(panelGeometryActiveLane!=lane || panelGeometryCommitRequested ||
-                panelGeometryCancelRequested || !panelGeometryDraftValid) {
-                endQueuedSaveWithoutWrite(lane,"selected output live mapping is not stable")
+        activateLaneState(lane)
+        val manager=ble.panelGeometryManager(lane)
+        if(panelGeometryCommitRequested || panelGeometryCancelRequested ||
+            !panelGeometryDraftValid || manager?.syncUncertain()==true ||
+            manager?.state()==GeometryTransactionManager.State.RECONCILING) {
+            endQueuedSaveWithoutWrite(lane,"selected output live geometry is unstable or uncertain; reconnect for authoritative snapshot")
+            return
+        }
+        val snapshot=ble.lastConfirmedPanelSnapshot(lane)
+        if(snapshot==null) {
+            ble.refreshStalePanelPrerequisite(lane,false)
+            queuedSaveTimedOut(lane,"O"+(lane+1)+" authoritative snapshot stale")
+            return
+        }
+        val upload=runCatching {
+            GeometryTransactionManager.fromV4SaveCandidate(
+                lane,PanelV4DraftCodec.encode(lane,JSONObject(requested),snapshot))
+        }.getOrElse {
+            endQueuedSaveWithoutWrite(lane,"candidate validation: "+(it.message?:"invalid draft"))
+            return
+        }
+        val persisted=GeometryTransactionManager.fromV4SaveCandidate(lane,snapshot.wire)
+        val unbegun=panelGeometryMapping==null||!panelGeometryBeginRequested[lane]
+        val idleMatches=unbegun&&GeometryTransactionManager.sameLiveGeometry(persisted,upload)
+        val accepted=if(idleMatches) {
+            // Metadata-only: no shadow session is necessary. A fresh same-lane
+            // idle status must prove that the persisted geometry is rendered.
+            val blocker=ble.panelIdleSaveBlocker(lane)
+            if(blocker!=null) {
+                ble.refreshStalePanelPrerequisite(lane,false)
+                queuedSaveTimedOut(lane,"metadata-only Save: "+blocker)
                 return
             }
-            val manager=ble.panelGeometryManager(lane)
-            if(manager?.syncUncertain()==true ||
-                manager?.state()==GeometryTransactionManager.State.RECONCILING) {
-                endQueuedSaveWithoutWrite(lane,
-                    "live status is uncertain; reconnect for authoritative snapshot before retry")
+            tracePanelSave(lane,"persisted physical geometry matches; BEGIN unnecessary")
+            true
+        } else {
+            if(panelGeometryMapping==null) {
+                if(outputDrafts[lane]!=requested) {
+                    endQueuedSaveWithoutWrite(lane,"draft changed before live BEGIN; Save again")
+                    return
+                }
+                startPanelGeometryPreview(lane)
+                queuedSaveTimedOut(lane,"BEGIN preparation: "+ble.panelBeginBlocker(lane,panelGeometryMapping))
                 return
+            }
+            if(!panelGeometryBeginRequested[lane]) {
+                // Drive admission from the Save owner, not Layout's page effect.
+                pumpPanelGeometry()
+                if(!panelGeometryBeginRequested[lane]) {
+                    queuedSaveTimedOut(lane,"BEGIN not queued: "+ble.panelBeginBlocker(lane,panelGeometryMapping))
+                    return
+                }
             }
             val stage=when {
-                !panelGeometryBeginRequested[lane] -> "BEGIN not queued"
                 manager?.state()==GeometryTransactionManager.State.BEGINNING -> "BEGIN acknowledgement"
                 manager?.state()==GeometryTransactionManager.State.UPDATE_PENDING -> "UPDATE acknowledgement"
                 panelGeometryPlanTarget!=null||panelGeometryQueuedTarget!=null -> "live UPDATE sequence"
@@ -2456,37 +2501,15 @@ class ComposeMainActivity : ComponentActivity() {
                 queuedSaveTimedOut(lane,stage)
                 return
             }
-        }
-        val accepted=runCatching {
-            val snapshot=ble.lastConfirmedPanelSnapshot(lane)
-                ?: throw IllegalStateException("No verified Panel v4 lane snapshot")
-            val upload=GeometryTransactionManager.fromV4SaveCandidate(
-                lane,PanelV4DraftCodec.encode(lane,JSONObject(requested),snapshot))
-            val acknowledged=if(panelGeometryMapping!=null) {
-                if(ble.panelGeometryManager(lane)?.state()!=GeometryTransactionManager.State.ACTIVE)
-                    throw IllegalStateException("Awaiting live preview status")
-                panelGeometryAppliedMapping?.lane(lane)
-                    ?: throw IllegalStateException("Awaiting first live UPDATE acceptance")
-            } else GeometryTransactionManager.fromV4SaveCandidate(lane,snapshot.wire)
+            val acknowledged=panelGeometryAppliedMapping?.lane(lane)
             GeometryTransactionManager.sameLiveGeometry(acknowledged,upload)
-        }.getOrElse {
-            tracePanelSave(lane,"candidate validation: "+(it.message?:"unknown"))
-            false
         }
         if(!accepted) {
-            // Queue only the current output's newest unsent candidate. Once a
-            // manager is UPDATE_PENDING, never issue its packet a second time.
-            if(panelGeometryMapping!=null &&
-                panelGeometryPlanTarget==null && panelGeometryQueuedTarget==null &&
-                panelGeometryDraftValid &&
+            if(panelGeometryPlanTarget==null && panelGeometryQueuedTarget==null &&
                 ble.panelGeometryManager(lane)?.state()==GeometryTransactionManager.State.ACTIVE &&
                 outputDrafts[lane]==requested) {
                 tracePanelSave(lane,"planning missing live geometry UPDATE")
                 queuePanelGeometryDraftUpdate()
-            } else if(panelGeometryMapping==null && outputDrafts[lane]==requested) {
-                tracePanelSave(lane,"preparing BEGIN for unaccepted geometry")
-                layoutLiveEditPending.value=true
-                startPanelGeometryPreview()
             }
             queuedSaveTimedOut(lane,"requested live geometry not yet accepted")
             return
@@ -2516,6 +2539,10 @@ class ComposeMainActivity : ComponentActivity() {
                 panelGeometryBeginRequested[lane]=true
                 panelGeometryMessage.value="Output "+(lane+1)+" live mapping requested; checking controller status..."
                 panelGeometryRevision.intValue++
+            } else {
+                // Do not abandon the prepared mapping on a stale status.
+                // The transport serializes a fresh lane snapshot/status pair.
+                ble.refreshStalePanelPrerequisite(lane,true)
             }
             return
         }
@@ -3708,6 +3735,7 @@ class ComposeMainActivity : ComponentActivity() {
                             panelSaveLastStep=""
                             panelGeometryEpoch.intValue++ // keeps bounded Save admission checks alive
                             outputMessage.value="Verifying current live mapping before one Panel v4 Save..."
+                            activateLaneState(index)
                             pumpPanelQueuedSave()
                         }
                     } catch(ex:Exception) {
