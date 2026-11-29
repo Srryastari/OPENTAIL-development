@@ -4,6 +4,15 @@
 #include <stdint.h>
 #include "panel_zone.h"
 
+/* Panel CFG offset commands retain their five-byte header. A legacy read
+ * implicitly requests 15 bytes. Bit 5 allows an explicit larger count. */
+#define OT_PZ_CFG_CAP_WIDE_CHUNKS 0x20u
+#define OT_PZ_CFG_LEGACY_CHUNK 15u
+#define OT_PZ_CFG_MAX_CHUNK 224u
+#define OT_PZ_CFG_HEADER_BYTES 5u
+unsigned ot_pz_cfg_chunk_limit(uint16_t mtu);
+unsigned ot_pz_cfg_read_count(uint16_t mtu,uint16_t offset,unsigned requested);
+
 #define OT_PZ_TX_MAGIC 0xfeu
 #define OT_PZ_TX_OP_BEGIN 0x01u
 #define OT_PZ_TX_OP_UPDATE 0x02u

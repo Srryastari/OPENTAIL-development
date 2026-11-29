@@ -1,6 +1,19 @@
 #include "panel_zone_protocol.h"
 #include <string.h>
 
+unsigned ot_pz_cfg_chunk_limit(uint16_t mtu){
+    if(mtu<OT_PZ_TX_MIN_ATT_MTU)return 0u;
+    const unsigned room=mtu-3u-OT_PZ_CFG_HEADER_BYTES;
+    return room<OT_PZ_CFG_MAX_CHUNK?room:OT_PZ_CFG_MAX_CHUNK;
+}
+
+unsigned ot_pz_cfg_read_count(uint16_t mtu,uint16_t offset,unsigned requested){
+    if(offset>=OT_PZ_MAX_WIRE_BYTES||requested==0u||requested>ot_pz_cfg_chunk_limit(mtu))
+        return 0u;
+    const unsigned remaining=OT_PZ_MAX_WIRE_BYTES-offset;
+    return requested<remaining?requested:remaining;
+}
+
 bool ot_pz_tx_write_status_capacity(uint8_t status[OT_PZ_TX_STATUS_V2_BYTES],
     bool idle,const ot_pz_output_t *output,uint16_t session_capacity){
     if(!status||(idle&&!output))return false;

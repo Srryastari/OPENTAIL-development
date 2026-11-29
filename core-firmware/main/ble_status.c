@@ -111,7 +111,7 @@ static uint8_t addr_type;
 static uint16_t active_conn=BLE_HS_CONN_HANDLE_NONE;
 static bool authorized=false;
 static bool panel_caps_seen=false;
-static uint8_t panel_response[OT_CFG_PACKET_BYTES]={0};
+static uint8_t panel_response[OT_PZ_CFG_HEADER_BYTES+OT_PZ_CFG_MAX_CHUNK]={0};
 static uint8_t panel_response_len=0;
 static uint8_t panel_snapshot[OT_PZ_MAX_WIRE_BYTES];
 static uint8_t panel_upload[OT_PZ_MAX_WIRE_BYTES];
@@ -462,7 +462,7 @@ static int panel_caps_read(uint16_t conn,uint16_t handle,
     const uint8_t caps[11]={
         OT_PZ_WIRE_VERSION,OT_PZ_SCHEMA_VERSION,
         OT_PZ_MAX_PANELS_PER_OUTPUT,OT_PZ_MAX_ZONES_PER_OUTPUT,
-        OT_PZ_MAX_RANGES_PER_ZONE,0x1fu, /* bit4: volatile capacity provisioning */
+        OT_PZ_MAX_RANGES_PER_ZONE,0x1fu|OT_PZ_CFG_CAP_WIDE_CHUNKS, /* bit4: live capacity, bit5: explicit chunk length */
         (uint8_t)OT_PZ_MAX_WIRE_BYTES,(uint8_t)(OT_PZ_MAX_WIRE_BYTES>>8),
         15u,(uint8_t)(OT_PZ_PREVIEW_LEASE_MS/1000u),(uint8_t)OT_MAX_BRIGHTNESS
     };
@@ -495,7 +495,10 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
     (void)handle;(void)arg;
     if(ctx->op!=BLE_GATT_ACCESS_OP_WRITE_CHR||conn!=active_conn)
         return BLE_ATT_ERR_WRITE_NOT_PERMITTED;
-    uint8_t packet[OT_CFG_PACKET_BYTES];uint16_t n=0;
+    /* NimBLE serializes this characteristic on its host task. Keep the larger
+     * receive buffer outside that task's stack. */
+    static uint8_t packet[OT_PZ_CFG_HEADER_BYTES+OT_PZ_CFG_MAX_CHUNK];
+    uint16_t n=0;
     if(ble_hs_mbuf_to_flat(ctx->om,packet,sizeof(packet),&n)!=0||n<3u||
        packet[0]!=OT_PZ_WIRE_VERSION){
         panel_ack(0x7fu,0u,1u);return 0;
@@ -567,12 +570,12 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
             panel_response[13]=persistent?1u:0u;
             panel_response_len=14u;break;
         }
-        case 2u:{ /* read chunk: max 15 payload bytes */
-            if(n!=5u||panel_read_index!=lane){panel_ack(opcode,lane,1u);break;}
+        case 2u:{ /* legacy implicit 15 bytes, or an explicit bounded count */
+            if((n!=5u&&n!=6u)||panel_read_index!=lane){panel_ack(opcode,lane,1u);break;}
             const uint16_t off=(uint16_t)(packet[3]|((uint16_t)packet[4]<<8));
-            if(off>=OT_PZ_MAX_WIRE_BYTES){panel_ack(opcode,lane,1u);break;}
-            unsigned count=OT_PZ_MAX_WIRE_BYTES-off;
-            if(count>15u)count=15u;
+            const unsigned requested=n==5u?OT_PZ_CFG_LEGACY_CHUNK:packet[5];
+            const unsigned count=ot_pz_cfg_read_count(ble_att_mtu(conn),off,requested);
+            if(count==0u){panel_ack(opcode,lane,1u);break;}
             panel_response[0]=OT_PZ_WIRE_VERSION;panel_response[1]=0x82u;
             panel_response[2]=lane;panel_response[3]=packet[3];panel_response[4]=packet[4];
             memcpy(panel_response+5,panel_snapshot+off,count);
@@ -609,11 +612,11 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
             memset(panel_upload,0,sizeof(panel_upload));
             memset(panel_received,0,sizeof(panel_received));break;
         }
-        case 4u:{ /* upload chunk, 1..15 bytes; duplicate bytes must match */
+        case 4u:{ /* contiguous data within negotiated limits; duplicate bytes must match */
             if(n<6u||panel_upload_index!=lane){panel_ack(opcode,lane,1u);break;}
             const uint16_t off=(uint16_t)(packet[3]|((uint16_t)packet[4]<<8));
             const unsigned count=n-5u;
-            if(count>15u||off>=OT_PZ_MAX_WIRE_BYTES||
+            if(count>ot_pz_cfg_chunk_limit(ble_att_mtu(conn))||off>=OT_PZ_MAX_WIRE_BYTES||
                (uint32_t)off+count>OT_PZ_MAX_WIRE_BYTES){panel_ack(opcode,lane,1u);break;}
             bool conflict=false;
             for(unsigned i=0;i<count;i++){

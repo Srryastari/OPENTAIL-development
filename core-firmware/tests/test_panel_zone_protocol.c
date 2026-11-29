@@ -3,6 +3,21 @@
 #include <string.h>
 #include "panel_zone_protocol.h"
 
+static void layout_chunk_limits(void){
+    assert(ot_pz_cfg_chunk_limit(23u)==15u);
+    assert(ot_pz_cfg_chunk_limit(100u)==92u);
+    assert(ot_pz_cfg_chunk_limit(247u)==224u);
+    assert(ot_pz_cfg_chunk_limit(517u)==224u);
+    assert(ot_pz_cfg_read_count(247u,0u,15u)==15u);
+    assert(ot_pz_cfg_read_count(23u,0u,16u)==0u);
+    assert(ot_pz_cfg_read_count(247u,0u,225u)==0u);
+    assert(ot_pz_cfg_read_count(247u,0u,0u)==0u);
+    assert(ot_pz_cfg_read_count(247u,667u,224u)==0u);
+    assert(ot_pz_cfg_read_count(247u,0u,224u)==224u);
+    assert(ot_pz_cfg_read_count(247u,224u,224u)==224u);
+    assert(ot_pz_cfg_read_count(247u,448u,224u)==219u);
+}
+
 static void idle_and_session_status_capacity(void){
     uint8_t status[OT_PZ_TX_STATUS_V2_BYTES]={0};
     ot_pz_output_t out={0};
@@ -248,6 +263,7 @@ int main(void){
            OT_PZ_TX_UPDATE_REJECT_OUT_OF_ORDER);
     assert(ot_pz_tx_update_admit(false,false,true,101u,11u,101u,12u)==
            OT_PZ_TX_UPDATE_REJECT_CONFLICT);
+    layout_chunk_limits();
     idle_and_session_status_capacity();
     control_packets();
     role_sentinel_semantics();
