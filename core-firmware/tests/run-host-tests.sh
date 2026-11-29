@@ -77,7 +77,7 @@ cc -std=c11 -Wall -Wextra -Werror -pedantic -Imain \
 # Volatile live arrangement preview and activation quiet-window regression.
 cc -std=c11 -Wall -Wextra -Werror -pedantic -Imain \
   main/panel_zone.c main/output_manager.c main/core_logic.c main/arbitration_logic.c \
-  tests/test_panel_zone_preview.c -o /tmp/ot-panel-zone-preview
+  main/ot_fps_pacer.c tests/test_panel_zone_preview.c -o /tmp/ot-panel-zone-preview
 /tmp/ot-panel-zone-preview
 # 0xFE live geometry UPDATE framing, MTU sizing, sequence replay and reorder rejection.
 cc -std=c11 -Wall -Wextra -Werror -pedantic -Imain \

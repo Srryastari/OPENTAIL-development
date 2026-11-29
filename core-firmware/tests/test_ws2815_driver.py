@@ -160,6 +160,8 @@ int main(void){
  assert(((led_strip_rmt_obj*)handles[0])->pixel_buf!=((led_strip_rmt_obj*)handles[1])->pixel_buf);
  for(unsigned ch=0;ch<2;ch++){
   assert(handles[ch]->clear(handles[ch])==0);
+  assert(submitted_bytes==6144); /* Clear every previously addressable pixel before shrink. */
+  for(unsigned i=0;i<6144u;i++)assert(((const unsigned char*)submitted)[i]==0u);
   assert(handles[ch]->del(handles[ch])==0);handles[ch]=NULL;
   led_strip_config_t cfg=core_cfg(ch,7);led_strip_rmt_config_t rmt=core_rmt(ch);
   assert(led_strip_new_rmt_device(&cfg,&rmt,&handles[ch])==0);
@@ -170,12 +172,25 @@ int main(void){
   assert(handles[ch]->refresh_async_done(handles[ch])==0);
   assert(handles[ch]->del(handles[ch])==0);
  }
+ /* Exact pinned-driver byte lengths for 100 configured / zero logical lane.
+  * One black sentinel is actual RMT completion, not a fake STOP/watchdog ACK. */
+ for(unsigned ch=0;ch<2;ch++){
+  const unsigned pixels=ch==0?100u:1u;
+  led_strip_config_t cfg=core_cfg(ch,pixels);led_strip_rmt_config_t rmt=core_rmt(ch);
+  assert(led_strip_new_rmt_device(&cfg,&rmt,&handles[ch])==0);
+  assert(handles[ch]->clear(handles[ch])==0);
+  assert(handles[ch]->refresh_async(handles[ch])==0);
+  assert(submitted_bytes==(ch==0?300u:3u));
+  assert(handles[ch]->refresh_async_done(handles[ch])==0);
+  assert(handles[ch]->del(handles[ch])==0);
+ }
+ puts("PASS actual RMT transmit lengths 100/1 pixels = 300/3 bytes; old full buffer cleared before resize");
  puts("PASS actual led_strip 3.1.1: bit0=3/9 bit1=9/3 reset=1600+1600 low; separate 6144-byte buffers, exact transmit pointer/length, nonzero white, busy/error paths and resize; GPIO16 non-DMA/64 + GPIO17 non-DMA/64 at 10MHz (host only)");
 }
 '''
 if shim.exists():
     source=source.replace('int main(void){','int main(void){allocation_failure_test();')
-    source=source.replace(' puts("PASS actual', ' assert(internal_allocations==9); puts("PASS internal-SRAM-only allocations and no-memory failure");\n puts("PASS actual')
+    source=source.replace(' puts("PASS actual', ' assert(internal_allocations==13); puts("PASS internal-SRAM-only allocations and no-memory failure");\n puts("PASS actual')
 with tempfile.TemporaryDirectory(prefix='ot-ws2815-') as d:
     c=Path(d)/'driver.c';exe=Path(d)/'driver';c.write_text(source)
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-variable','-I',str(root/'main'),str(c),str(root/'main/output_manager.c'),str(root/'main/core_logic.c'),str(root/'main/arbitration_logic.c'),'-o',str(exe)],check=True)

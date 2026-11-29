@@ -3516,6 +3516,10 @@ static void led_task(void *p) {
     }
     bool boot_frame_verified=false;
     uint32_t previous_frame_ms=0;
+    int64_t last_completed_us=0;
+    uint64_t completed_interval_sum_us=0;
+    uint32_t completed_interval_count=0,completed_interval_min_us=UINT32_MAX,
+             completed_interval_max_us=0;
     TaskHandle_t self=xTaskGetCurrentTaskHandle();
     esp_timer_handle_t frame_timer=NULL;
     esp_timer_create_args_t timer_args={
@@ -3628,9 +3632,22 @@ static void led_task(void *p) {
            /* Reconfigure only after the preceding frame's async RMT transfers
             * have completed, and before starting ANY new lane transfer. */
            unsigned render_pixels[OT_CHAIN_COUNT]={0};
+           ot_rgb_t commissioning_color[OT_CHAIN_COUNT]={0};
+           bool commissioning_owned[OT_CHAIN_COUNT]={false};
+           int64_t rmt_submitted_us[OT_CHAIN_COUNT]={0};
+           uint32_t rmt_observed_us[OT_CHAIN_COUNT]={0};
            for(unsigned ch=0;ch<OT_CHAIN_COUNT;ch++){
-               render_pixels[ch]=local_panel[ch].active_pixels?
-                   local_panel[ch].active_pixels:OT_PZ_MAX_PIXELS;
+               /* Only unconfigured lanes use the fixed raw commissioning
+                * fallback. Ordinary Show/idle has no logical target here. */
+               if(local_panel[ch].active_pixels==0u){
+                   commissioning_color[ch]=ot_pz_fallback_color(ch,physical,255u);
+                   commissioning_owned[ch]=commissioning_color[ch].r||
+                       commissioning_color[ch].g||commissioning_color[ch].b;
+               }
+               const bool diagnostic_active=local_diag.mode!=OT_PZ_DIAG_NONE&&
+                   local_diag.lane==ch;
+               render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels,
+                   commissioning_owned[ch],diagnostic_active);
                ot_pz_build_pixel_map(&local_panel[ch],pixel_zone_map[ch],pixel_logical_map[ch]);
                if(!output_failed[ch]){
                    frame_ready[ch]=strip_configure_channel(ch,render_pixels[ch]);
@@ -3804,8 +3821,9 @@ static void led_task(void *p) {
                    const bool demo_here=zone>=0&&!fx_here&&
                        !legacy_here&&local_demo.mode!=OT_DEMO_OFF;
                    const bool decorated=fx_here||legacy_here||demo_here;
-                   bool trigger_here=false;
-                   /* Physical inputs own only explicitly assigned roles.
+                   bool trigger_here=commissioning_owned[ch];
+                   if(trigger_here)c=commissioning_color[ch];
+                   /* On configured lanes physical inputs own only explicitly assigned roles.
                     * Gaps and unassigned zones never infer a vehicle function. */
                    if(zone>=0&&role!=OT_PZ_ROLE_UNASSIGNED&&role!=OT_OM_OFF){
                        trigger_here=ot_om_trigger_overlay(role,combined,decorated,
@@ -3884,6 +3902,7 @@ static void led_task(void *p) {
                    (void)gpio_dump_io_configuration(stdout,(1ULL << 16) | (1ULL << 17));
                    if(!route_ok)ESP_LOGE(TAG,"Pixel probe GPIO routing differs from allocated RMT route");
                }
+               rmt_submitted_us[ch]=esp_timer_get_time();
                esp_err_t e=led_strip_refresh_async(strip[ch]);
                if(e!=ESP_OK){
                    output_runtime_fault((unsigned)ch,"transfer submit",e);
@@ -3906,6 +3925,9 @@ static void led_task(void *p) {
                    if(frame_captured[ch])ot_frame_snapshot_complete(false);
                    continue;
                }
+               const int64_t rmt_elapsed=esp_timer_get_time()-rmt_submitted_us[ch];
+               rmt_observed_us[ch]=(uint32_t)(rmt_elapsed>UINT32_MAX?UINT32_MAX:
+                                                rmt_elapsed<0?0:rmt_elapsed);
                if(frame_captured[ch])ot_frame_snapshot_complete(true);
                memcpy(prior_pixel_zone_map[ch],pixel_zone_map[ch],
                       OT_PZ_MAX_PIXELS*sizeof(prior_pixel_zone_map[ch][0]));
@@ -3961,8 +3983,21 @@ static void led_task(void *p) {
                    stop_render_generation=local_stop_generation;
                portEXIT_CRITICAL(&state_lock);
            }
-           uint32_t ms=(uint32_t)(esp_timer_get_time()/1000LL);
-           if(full_frame)frame_window_frames++;
+           const int64_t completed_us=esp_timer_get_time();
+           uint32_t ms=(uint32_t)(completed_us/1000LL);
+           if(full_frame){
+               frame_window_frames++;
+               if(last_completed_us){
+                   const int64_t delta=completed_us-last_completed_us;
+                   const uint32_t interval=(uint32_t)(delta>UINT32_MAX?UINT32_MAX:
+                                                     delta<0?0:delta);
+                   completed_interval_sum_us+=interval;
+                   completed_interval_count++;
+                   if(interval<completed_interval_min_us)completed_interval_min_us=interval;
+                   if(interval>completed_interval_max_us)completed_interval_max_us=interval;
+               }
+               last_completed_us=completed_us;
+           }
            else{
                portENTER_CRITICAL(&state_lock);
                incomplete_frames++;
@@ -3975,6 +4010,21 @@ static void led_task(void *p) {
                portENTER_CRITICAL(&state_lock);
                measured_fps=fps;
                portEXIT_CRITICAL(&state_lock);
+               if(native_rendering&&full_frame){
+                   /* One sample/window, not per-frame logging. Wait-observed
+                    * RMT completion is an upper bound, not oscilloscope time. */
+                   ESP_LOGI(TAG,"SHOW_FRAME_TIMING render=%u/%u rmt_pixels=%u/%u rmt_bytes=%u/%u rmt_wait_observed_us=%lu/%lu completed_interval_us_avg=%lu min=%lu max=%lu samples=%lu fps=%lu",
+                       render_pixels[0],render_pixels[1],
+                       (unsigned)strip_capacity[0],(unsigned)strip_capacity[1],
+                       (unsigned)strip_capacity[0]*3u,(unsigned)strip_capacity[1]*3u,
+                       (unsigned long)rmt_observed_us[0],(unsigned long)rmt_observed_us[1],
+                       (unsigned long)(completed_interval_count?completed_interval_sum_us/completed_interval_count:0u),
+                       (unsigned long)(completed_interval_count?completed_interval_min_us:0u),
+                       (unsigned long)completed_interval_max_us,
+                       (unsigned long)completed_interval_count,(unsigned long)fps);
+               }
+               completed_interval_sum_us=0;completed_interval_count=0;
+               completed_interval_min_us=UINT32_MAX;completed_interval_max_us=0;
                frame_window_frames=0;frame_window_start_ms=ms;
            }
            portENTER_CRITICAL(&state_lock); frame_index++; portEXIT_CRITICAL(&state_lock);

@@ -123,7 +123,14 @@ assert "if(save_rc==4&&panel_preview_tx.active&&panel_preview_tx.lane==lane)" in
 assert panel_cfg.index("const int save_rc=ot_ble_panel_save(") < panel_cfg.index("if(save_rc==4&&panel_preview_tx.active")
 render=core.split("static void led_task(void *p) {",1)[1]
 assert "if(zone>=0&&role!=OT_PZ_ROLE_UNASSIGNED&&role!=OT_OM_OFF)" in render
-assert "c=ot_pz_fallback_color" not in render
+# Only the unconfigured lane may use raw commissioning fallback; normal
+# Show has no implicit trigger role or 2048-pixel padding.
+assert "if(local_panel[ch].active_pixels==0u)" in render
+assert "commissioning_color[ch]=ot_pz_fallback_color(ch,physical,255u)" in render
+assert "render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels," in render
+assert "local_diag.lane==ch" in render
+assert "bool trigger_here=commissioning_owned[ch]" in render
+assert "SHOW_FRAME_TIMING render=" in render
 assert "ot_pz_diag_render(&local_diag" in render
 assert "PIXEL_PROBE_ACCEPT" in core and "PIXEL_PROBE_REJECT" in core
 reset=core.split("int ot_ble_panel_reset_confirm(",1)[1].split("int ot_ble_panel_save(",1)[0]
@@ -142,6 +149,8 @@ assert "input_quiet_samples>=OT_DEBOUNCE_TICKS" in reset
 assert "PIXEL_PROBE_RMT_DONE" in core and "PIXEL_PROBE_NONBLACK_FRAME" in core
 rmt_init=core.split("static bool strip_configure_channel(",1)[1].split("static bool strip_init(",1)[0]
 assert "RMT_OUTPUT_READY" in rmt_init and "out_pin[ch]" in rmt_init
+# Clearing the old full transfer before deleting/shrinking is mandatory.
+assert rmt_init.index("led_strip_clear(strip[ch])") < rmt_init.index("led_strip_del(strip[ch])") < rmt_init.index("led_strip_new_rmt_device(&cfg,&rmt,&next)")
 assert "led_strip_new_rmt_device(&cfg,&rmt,&next)" in rmt_init
 assert rmt_init.index("led_strip_new_rmt_device(&cfg,&rmt,&next)") < rmt_init.index("RMT_OUTPUT_READY")
 assert "BLE_FX_DECISION" in core and "BLE_FX_LANE" in core

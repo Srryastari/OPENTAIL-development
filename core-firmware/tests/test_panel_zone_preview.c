@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "panel_zone.h"
+#include "ot_fps_pacer.h"
 
 static void make_config(ot_pz_controller_t *cfg){
     ot_pz_defaults(cfg);
@@ -295,6 +296,40 @@ static void two_unsaved_lanes_save_and_reconnect(void){
     assert(persisted.outputs[1].active_pixels==37u);
 }
 
+static void empty_lane_show_pacing(void){
+    ot_pz_controller_t committed;make_config(&committed);
+    committed.outputs[0]=resized(&committed.outputs[0],100u);
+    assert(ot_pz_valid(&committed));
+    assert(committed.outputs[1].active_pixels==0u);
+    const uint16_t a=ot_pz_render_extent(committed.outputs[0].active_pixels,false,false);
+    const uint16_t b=ot_pz_render_extent(committed.outputs[1].active_pixels,false,false);
+    assert(a==100u&&b==1u);
+    /* Both directions, both empty, and configured gaps use actual count. */
+    assert(ot_pz_render_extent(0u,false,false)==1u);
+    assert(ot_pz_render_extent(100u,true,true)==100u);
+    assert(ot_pz_render_extent(0u,false,true)==OT_PZ_MAX_PIXELS);
+    assert(ot_pz_render_extent(0u,true,false)==OT_PZ_MAX_PIXELS);
+    const ot_rgb_t idle=ot_pz_fallback_color(1u,0u,255u);
+    const ot_rgb_t opposite=ot_pz_fallback_color(1u,OT_SIG_LEFT,255u);
+    const ot_rgb_t brake=ot_pz_fallback_color(1u,OT_SIG_BRAKE,255u);
+    assert(!idle.r&&!idle.g&&!idle.b&&!opposite.r&&!opposite.g&&!opposite.b);
+    assert(brake.r==255u&&!brake.g&&!brake.b);
+    /* 24 bits * 1.2us plus 320us reset = pinned WS2815 wire minimum.
+     * Feed the production pacer the modeled completed transfer durations. */
+    const uint32_t before_wire=(2048u*288u)/10u+320u;
+    const uint32_t after_wire=(100u*288u)/10u+320u;
+    ot_fps_pacer_t p;
+    ot_fps_pacer_init(&p);
+    ot_fps_pacer_observe(&p,before_wire,2048u);
+    const uint16_t before_fps=p.target_fps;
+    const uint32_t before_period=ot_fps_pacer_period_us(&p);
+    ot_fps_pacer_observe(&p,after_wire,a);
+    assert(before_fps==14u&&p.target_fps==120u);
+    assert(before_period==71428u&&ot_fps_pacer_period_us(&p)==8333u);
+    printf("PASS empty-lane Show: old render 100/2048 wire minimum %u us pacer %u fps/%u us; new 100/1 wire minimum %u us pacer %u fps/%u us (modeled, not hardware)\\n",
+        (unsigned)before_wire,(unsigned)before_fps,(unsigned)before_period,
+        (unsigned)after_wire,(unsigned)p.target_fps,(unsigned)ot_fps_pacer_period_us(&p));
+}
 static void activation_quiet_window(void){
     for(unsigned mask=0;mask<256u;mask++){
         const bool quiet=ot_pz_activation_inputs_quiet(
@@ -308,7 +343,7 @@ static void activation_quiet_window(void){
     assert(!ot_pz_activation_inputs_quiet(0u,0u,4u,4u,100u,99u));
 }
 int main(void){
-    preview_lifecycle();save_at_preview_deadline();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();activation_quiet_window();
+    preview_lifecycle();save_at_preview_deadline();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();empty_lane_show_pacing();activation_quiet_window();
     printf("Issue126 static object sizes: controller=%zu preview=%zu max_pixels_per_lane=%u wire_bytes=%u\\n",
            sizeof(ot_pz_controller_t),sizeof(ot_pz_preview_t),
            (unsigned)OT_PZ_MAX_PIXELS,(unsigned)OT_PZ_MAX_WIRE_BYTES);
