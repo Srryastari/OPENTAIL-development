@@ -2451,6 +2451,7 @@ class ComposeMainActivity : ComponentActivity() {
     private fun endQueuedSaveWithoutWrite(lane:Int, reason:String, message:String?=null) {
         // A queued request has never begun a durable transfer. Drop only the
         // request, not the editing draft or any other output's preview.
+        ble.clearPanelSaveIntent(lane)
         panelSaveQueuedLane=-1
         panelSaveQueuedDraft=null
         panelSaveQueuedStartedMs=0L
@@ -2526,8 +2527,8 @@ class ComposeMainActivity : ComponentActivity() {
                 SystemClock.elapsedRealtime(),ble.panelIdleSaveBlocker(lane)?:"selected output reconciliation")
             return
         }
-        if(panelGeometryBeginRequested[lane]&&manager?.state()==GeometryTransactionManager.State.READY&&
-            ble.panelIdleSaveBlocker(lane)==null) {
+        if(panelIdleSaveRecovery==null&&panelGeometryBeginRequested[lane]&&
+            manager?.state()==GeometryTransactionManager.State.READY&&ble.panelIdleSaveBlocker(lane)==null) {
             // A previously accepted lease has been retired by CORE. Discard
             // only the obsolete local plan, not the user's unsaved draft.
             clearPanelGeometryPreview("Preparing layout…")
@@ -3894,6 +3895,7 @@ class ComposeMainActivity : ComponentActivity() {
                             // Freeze this owner's Save request. UPDATE ACKs
                             // may still be in flight; queue once, never re-Save
                             // after GATT 133 or an uncertain controller ACK.
+                            ble.setPanelSaveIntent(index)
                             savingOutput.intValue=index
                             panelSaveQueuedLane=index
                             panelSaveQueuedDraft=draftText
@@ -3909,7 +3911,9 @@ class ComposeMainActivity : ComponentActivity() {
                             pumpPanelQueuedSave()
                         }
                     } catch(ex:Exception) {
-                        outputMessage.value="Save rejected: "+(ex.message ?: "invalid draft")
+                        if(panelSaveQueuedLane==index)
+                            endQueuedSaveWithoutWrite(index,"candidate validation: "+(ex.message?:"invalid draft"))
+                        else outputMessage.value="Save rejected: "+(ex.message ?: "invalid draft")
                     }
                 }
                 Caption(if(!valid) {
