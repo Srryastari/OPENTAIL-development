@@ -148,7 +148,18 @@ after_work=render.split("int64_t work_elapsed=esp_timer_get_time()-frame_started
 assert "if(local_outputs[ch].active_pixels>longest_pixels)" not in after_work
 assert "ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT)" in core
 assert "if(!native_rendering && full_frame)" in core
-assert "if(full_frame)frame_window_frames++" in core
+# Frame-completion accounting is a semantic guard, not a one-line formatting
+# requirement. Full-frame completion must precede the only success counter,
+# and the mutually exclusive failure branch must own the incomplete counter.
+# The compiled test_ot_frame_contract.c independently tests the all-lanes gate.
+completion_accounting = render.split("const bool full_frame=ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT);",1)[1].split("if(frame_window_start_ms==0)",1)[0]
+import re
+assert re.search(r"\bif\s*\(\s*full_frame\s*\)\s*\{?\s*frame_window_frames\s*\+\+\s*;", completion_accounting)
+assert len(re.findall(r"\bframe_window_frames\s*\+\+", render))==1
+assert re.search(r"\belse\s*\{\s*portENTER_CRITICAL\(&state_lock\);\s*incomplete_frames\s*\+\+\s*;\s*portEXIT_CRITICAL\(&state_lock\);\s*\}\s*$", completion_accounting)
+assert len(re.findall(r"\bincomplete_frames\s*\+\+", render))==1
+# Timing samples and the measured FPS report cannot substitute for completed RMT.
+assert completion_accounting.index("frame_window_frames++") < completion_accounting.index("completed_interval_count++") < completion_accounting.index("last_completed_us=completed_us;") < completion_accounting.index("incomplete_frames++")
 assert "incomplete_frames" in core
 assert "pixel_buffer_budget_per_output" in core
 assert "max_configurable_pixels_per_output" in core
