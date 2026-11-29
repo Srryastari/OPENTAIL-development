@@ -121,6 +121,83 @@ public class GeometryTransactionManagerTest {
         }
     }
 
+    @Test public void repeatedAlternatingSavesRequireOnlySelectedLaneAndRetirePriorSessions() throws Exception {
+        PanelPreviewProtocol.LaneSnapshot[] snapshots=new PanelPreviewProtocol.LaneSnapshot[2];
+        GeometryTransactionManager[] managers=new GeometryTransactionManager[2];
+        for(int lane=0;lane<2;lane++) {
+            PanelPreviewProtocol.LaneSnapshot empty=fullSnapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(lane),2);
+            JSONObject populated=PanelV4DraftCodec.fromSnapshot(empty).put("pixels",39+lane);
+            populated.getJSONArray("zones").put(new JSONObject()
+                .put("name","Original").put("pixels",39+lane).put("role","unassigned"));
+            snapshots[lane]=fullSnapshot(PanelV4DraftCodec.encode(lane,populated,empty),3);
+            managers[lane]=new GeometryTransactionManager(new GeometryTransactionManager.Snapshot(
+                lane,3,snapshots[lane].wire));
+        }
+        for(int n=0;n<40;n++) {
+            int lane=n%2,other=1-lane;
+            PanelPreviewProtocol.LaneSnapshot base=snapshots[lane],untouched=snapshots[other];
+            int pixels=39+lane;
+            byte[] retired=idleStatusBytes(lane,base.activeRevision,pixels);
+            if(n>=2) {
+                retired[1]=(byte)PanelPreviewProtocol.STATE_COMMITTED;
+                put32(retired,4,100+n);
+                // Firmware may retain the retired preview capacity.
+                put16(retired,10,0);
+            }
+            PanelPreviewProtocol.Status status=PanelPreviewProtocol.Status.parse(retired);
+            assertNull(GeometryTransactionManager.idleSaveBlocker(lane,base,status,true,managers[lane]));
+            JSONObject renamed=PanelV4DraftCodec.fromSnapshot(base);
+            renamed.getJSONArray("zones").getJSONObject(0).put("name","Rename "+n);
+            byte[] wire=PanelV4DraftCodec.encode(lane,renamed,base);
+            GeometryTransactionManager.MappedLane candidate=GeometryTransactionManager.fromV4SaveCandidate(lane,wire);
+            GeometryTransactionManager.LayoutMapping mapping=new GeometryTransactionManager.LayoutMapping(
+                new GeometryTransactionManager.MappedLane[]{
+                    lane==0?candidate:GeometryTransactionManager.fromV4SaveCandidate(0,snapshots[0].wire),
+                    lane==1?candidate:GeometryTransactionManager.fromV4SaveCandidate(1,snapshots[1].wire)});
+            PanelPreviewProtocol.Status[] statuses=new PanelPreviewProtocol.Status[2];
+            statuses[lane]=status;
+            GeometryTransactionManager.validateSelectedMapping(lane,mapping,snapshots,statuses);
+            PanelPreviewProtocol.LaneSnapshot[] selectedOnly=snapshots.clone();
+            selectedOnly[other]=null;
+            GeometryTransactionManager.validateSelectedMapping(lane,mapping,selectedOnly,statuses);
+            // A wrong-lane reply cannot authorize this Save, even with matching revision.
+            statuses[lane]=PanelPreviewProtocol.Status.parse(idleStatusBytes(other,base.activeRevision,pixels));
+            try {GeometryTransactionManager.validateSelectedMapping(lane,mapping,snapshots,statuses);fail("wrong lane admitted");}
+            catch(IllegalArgumentException expected) {assertTrue(expected.getMessage().contains("stable"));}
+            assertTrue(GeometryTransactionManager.sameLiveGeometry(
+                GeometryTransactionManager.fromV4SaveCandidate(lane,base.wire),candidate));
+            // Model successful authoritative readback of the complete saved image.
+            snapshots[lane]=fullSnapshot(wire,base.activeRevision+1);
+            managers[lane]=new GeometryTransactionManager(new GeometryTransactionManager.Snapshot(
+                lane,snapshots[lane].activeRevision,snapshots[lane].wire));
+            assertSame(untouched,snapshots[other]);
+            assertArrayEquals(untouched.wire,managers[other].lastConfirmed().wire);
+        }
+    }
+
+    @Test public void verifiedTerminalSessionCanRecoverWithoutReplayingSaveButActiveCannot() {
+        PanelPreviewProtocol.LaneSnapshot snapshot=fullSnapshot(
+            PanelV4LayoutProtocol.expectedFactoryMap(0),7);
+        GeometryTransactionManager manager=new GeometryTransactionManager(
+            new GeometryTransactionManager.Snapshot(0,7,snapshot.wire));
+        assertTrue(manager.requestBegin());
+        byte[] active=idleStatusBytes(0,7,0);
+        active[1]=(byte)PanelPreviewProtocol.STATE_ACTIVE;put32(active,4,77);put32(active,31,4000);
+        assertTrue(manager.acceptBegin(PanelPreviewProtocol.Status.parse(active)));
+        assertNotNull(GeometryTransactionManager.idleSaveBlocker(0,snapshot,
+            PanelPreviewProtocol.Status.parse(active),true,manager));
+        manager.markSynchronizationUncertain("failed attempt");
+        byte[] terminal=active.clone();terminal[1]=(byte)PanelPreviewProtocol.STATE_CANCELLED;put32(terminal,31,0);
+        PanelPreviewProtocol.Status retired=PanelPreviewProtocol.Status.parse(terminal);
+        assertNull(GeometryTransactionManager.idleRecordBlocker(0,snapshot,retired,true));
+        assertTrue(manager.reconcile(retired,new GeometryTransactionManager.Snapshot(0,7,snapshot.wire)));
+        assertNull(GeometryTransactionManager.idleSaveBlocker(0,snapshot,retired,true,manager));
+        assertTrue(manager.requestBegin());
+        byte[] wrong=active.clone();wrong[2]=1;
+        assertFalse(manager.acceptBegin(PanelPreviewProtocol.Status.parse(wrong)));
+    }
+
     @Test public void freshButDisagreeingIdleRecordsRecoverOnlyAfterMatchingReread() throws Exception {
         for(int lane=0;lane<2;lane++) {
             PanelPreviewProtocol.LaneSnapshot empty=fullSnapshot(
