@@ -618,24 +618,112 @@ final class BleDiscovery {
         return canControl() && panelCapabilities!=null && panelCapabilities.supportsPreviewV2() &&
                panelPreviewStatus!=null && panelConfigCommand!=null && panelConfigReply!=null;
     }
-    /** Each v4 lane has its own live lease. A different ACTIVE lane must
-     * never block editing this lane or be cancelled as a side effect. */
-    boolean panelGeometryReady(int lane) {
-        if(lane<0||lane>1||!canReadPanelPreview())return false;
+    /** BEGIN retains controller-wide identity preflight; expose the actual
+     * prerequisite rather than returning an unexplained false for 45 seconds. */
+    private String panelGeometryReadyBlocker(int lane) {
+        if(lane<0||lane>1)return "invalid output";
+        if(!canReadPanelPreview())return "Panel preview capability or authorization unavailable";
         for(int i=0;i<2;i++) {
+            String output="O"+(i+1)+" ";
             PanelPreviewProtocol.Status status=panelStatuses[i];
             GeometryTransactionManager manager=panelGeometryManagers[i];
-            if(!panelSnapshotFresh[i]||!panelStatusFresh[i]||
-               panelConfirmedSnapshots[i]==null||status==null||manager==null||
-               manager.syncUncertain())return false;
+            if(!panelSnapshotFresh[i]||panelConfirmedSnapshots[i]==null)return output+"snapshot stale";
+            if(!panelStatusFresh[i]||status==null)return output+"status stale";
+            if(manager==null)return output+"transaction manager unavailable";
+            if(manager.syncUncertain())return output+"synchronization uncertain: "+manager.lastError();
             boolean idle=status.state==PanelPreviewProtocol.STATE_IDLE&&
                 status.sessionId==0&&manager.state()==GeometryTransactionManager.State.READY;
             boolean retainedPreview=status.state==PanelPreviewProtocol.STATE_ACTIVE&&
                 status.sessionId!=0&&status.leaseRemainingMs>0&&
                 manager.state()==GeometryTransactionManager.State.ACTIVE;
-            if(i==lane?!idle:!(idle||retainedPreview))return false;
+            if(i==lane?!idle:!(idle||retainedPreview))
+                return output+"status="+status.state+" manager="+manager.state();
         }
-        return true;
+        return null;
+    }
+    boolean panelGeometryReady(int lane) {return panelGeometryReadyBlocker(lane)==null;}
+
+    // A metadata-only upload can use the selected lane's verified idle map.
+    // Never treat an active, pending or uncertain session as persisted geometry.
+    String panelIdleSaveBlocker(int lane) {
+        if(lane<0||lane>1||!canReadPanelPreview())return "Panel preview capability or authorization unavailable";
+        PanelPreviewProtocol.LaneSnapshot snapshot=lastConfirmedPanelSnapshot(lane);
+        PanelPreviewProtocol.Status status=panelStatuses[lane];
+        GeometryTransactionManager manager=panelGeometryManagers[lane];
+        String output="O"+(lane+1)+" ";
+        if(snapshot==null)return output+"snapshot stale";
+        if(!panelStatusFresh[lane]||status==null)return output+"status stale";
+        if(manager==null||manager.syncUncertain()||manager.state()!=GeometryTransactionManager.State.READY)
+            return output+"idle geometry not confirmed";
+        if(status.lane!=lane||status.state!=PanelPreviewProtocol.STATE_IDLE||status.sessionId!=0||
+           status.configPending||!status.persistent||status.hardSyncFault||status.warningObserved||
+           snapshot.pending||!snapshot.persistent||snapshot.activeRevision!=status.activeRevision||
+           snapshot.stagedRevision!=status.stagedRevision||status.activeRevision!=status.renderRevision||
+           status.pixelCapacity!=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels)
+            return output+"idle status/snapshot revision or capacity mismatch";
+        GeometryTransactionManager.Snapshot confirmed=manager.lastConfirmed();
+        if(confirmed==null||confirmed.revision!=snapshot.activeRevision||
+           !Arrays.equals(confirmed.wire,snapshot.wire))return output+"manager snapshot mismatch";
+        return null;
+    }
+
+    private String panelControlQueueBlocker() {
+        if(panelControlQueued)return "panelControlQueued (O"+(panelControlLane+1)+")";
+        if(panelControlWritePending)return "panelControlWritePending (O"+(panelControlLane+1)+")";
+        if(panelUpdateQueued)return "panelUpdateQueued (O"+(panelUpdateLane+1)+")";
+        if(panelUpdateWritePending)return "panelUpdateWritePending (O"+(panelUpdateLane+1)+")";
+        if(panelCancelQueued)return "panelCancelQueued";
+        return null;
+    }
+    String panelBeginBlocker(int lane,GeometryTransactionManager.LayoutMapping mapping) {
+        String ready=panelGeometryReadyBlocker(lane);
+        if(ready!=null)return ready;
+        String queued=panelControlQueueBlocker();
+        if(queued!=null)return queued;
+        if(panelPreviewControl==null)return "Panel control characteristic unavailable";
+        if(mapping==null)return "preview mapping not prepared";
+        try {GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,
+            panelConfirmedSnapshots.clone(),panelStatuses.clone());}
+        catch(IllegalArgumentException ex){return "geometry preflight: "+ex.getMessage();}
+        PanelPreviewProtocol.Status status=panelStatuses[lane];
+        if(mapping.lane(lane).activePixels!=status.pixelCapacity&&
+           !panelCapabilities.supportsLiveCapacity())return "firmware live capacity capability unavailable";
+        GeometryTransactionManager.Snapshot confirmed=panelGeometryManagers[lane].lastConfirmed();
+        if(confirmed==null||confirmed.revision!=panelConfirmedSnapshots[lane].activeRevision||
+           !Arrays.equals(confirmed.wire,panelConfirmedSnapshots[lane].wire))
+            return "O"+(lane+1)+" manager snapshot mismatch";
+        return "BEGIN not admitted; manager="+panelGeometryManagers[lane].state();
+    }
+    String panelSaveTransportBlocker() {
+        String control=panelControlQueueBlocker();
+        if(control!=null)return control;
+        String operation=pixelProbeBlockingOperation();
+        return operation==null?"selected lane Save prerequisites or GATT admission":operation;
+    }
+
+    // Snapshot selection also selects the firmware's status lane. Reading the
+    // status characteristic alone cannot reliably recover a wrong-lane reply.
+    // Never overwrite an already queued read, cancel a lease, or clear ATT flags.
+    private final long[] panelPrerequisiteRefreshMs={-2000L,-2000L};
+    void refreshStalePanelPrerequisite(int lane,boolean both) {
+        if(lane<0||lane>1||!canReadPanelPreview()||panelSaveBusy||
+           panelSnapshotBusy||panelSnapshotQueuedLane>=0||panelReadPending||panelReadQueued!=0||
+           panelControlQueueBlocker()!=null||panelReconciliationPending)return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        for(int n=0;n<(both?2:1);n++) {
+            int i=(lane+n)%2;
+            if(panelSnapshotFresh[i]&&panelStatusFresh[i]&&
+               panelConfirmedSnapshots[i]!=null&&panelStatuses[i]!=null)continue;
+            GeometryTransactionManager manager=panelGeometryManagers[i];
+            if(manager!=null&&(manager.syncUncertain()||
+               (manager.state()!=GeometryTransactionManager.State.READY&&
+                manager.state()!=GeometryTransactionManager.State.ACTIVE)))continue;
+            if(now-panelPrerequisiteRefreshMs[i]<2000L)continue;
+            panelPrerequisiteRefreshMs[i]=now;
+            Log.i("OpenTailPanelSave","refresh stale prerequisite lane="+i);
+            readPanelLaneSnapshot(i);
+            return;
+        }
     }
     boolean panelGeometryReady(){return panelGeometryReady(0)||panelGeometryReady(1);}
     /** Current negotiated ATT MTU used by both the batch planner and the writer. */
@@ -1010,6 +1098,7 @@ final class BleDiscovery {
         panelStatuses[0]=null;panelStatuses[1]=null;
         panelStatusFresh[0]=false;panelStatusFresh[1]=false;
         panelSnapshotFresh[0]=false;panelSnapshotFresh[1]=false;
+        Arrays.fill(panelPrerequisiteRefreshMs,-2000L);
         panelCapabilitiesCharacteristic=null;panelConfigCommand=null;panelConfigReply=null;
         panelPreviewControl=null;panelPreviewUpdate=null;panelPreviewStatus=null;
         pixelProbeCharacteristic=null;pixelProbeWritePending=false;
