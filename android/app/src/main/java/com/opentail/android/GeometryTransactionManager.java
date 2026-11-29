@@ -701,26 +701,72 @@ final class GeometryTransactionManager {
         return true;
     }
 
-    /** Selected-lane metadata Save admission requires a verified rendered
-     * persistent baseline, not a preview session or another lane's status. */
+    /** Report every disagreeing field, with the observed and required values.
+     * The record check deliberately excludes the app's cached manager. */
+    static String idleRecordBlocker(int lane,PanelPreviewProtocol.LaneSnapshot snapshot,
+            PanelPreviewProtocol.Status status,boolean statusFresh) {
+        String output="O"+(lane+1)+" ";
+        if(snapshot==null)return output+"snapshot unavailable or stale";
+        if(status==null)return output+"status unavailable";
+        List<String> mismatches=new ArrayList<>();
+        if(snapshot.lane!=lane)mismatches.add("snapshot.lane="+snapshot.lane+" expected="+lane);
+        if(status.lane!=lane)mismatches.add("status.lane="+status.lane+" expected="+lane);
+        if(!statusFresh)mismatches.add("statusFresh=false expected=true");
+        if(status.state!=PanelPreviewProtocol.STATE_IDLE)mismatches.add("status.state="+status.state+" expected=IDLE(0)");
+        if(status.sessionId!=0)mismatches.add("status.sessionId="+status.sessionId+" expected=0");
+        if(status.configPending||snapshot.pending)mismatches.add("pending: status="+status.configPending+" snapshot="+snapshot.pending+" expected=false");
+        if(!status.persistent||!snapshot.persistent)mismatches.add("persistent: status="+status.persistent+" snapshot="+snapshot.persistent+" expected=true");
+        if(status.hardSyncFault)mismatches.add("status.hardSyncFault=true expected=false");
+        if(status.warningObserved)mismatches.add("status.warningObserved=true expected=false");
+        if(snapshot.activeRevision!=status.activeRevision)mismatches.add("activeRevision: status="+status.activeRevision+" snapshot="+snapshot.activeRevision);
+        if(snapshot.stagedRevision!=status.stagedRevision)mismatches.add("stagedRevision: status="+status.stagedRevision+" snapshot="+snapshot.stagedRevision);
+        if(status.activeRevision!=status.renderRevision)mismatches.add("renderRevision="+status.renderRevision+" status.activeRevision="+status.activeRevision);
+        int savedPixels=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels;
+        if(status.pixelCapacity!=savedPixels)mismatches.add("pixelCapacity: status="+status.pixelCapacity+" snapshot.activePixels="+savedPixels);
+        return mismatches.isEmpty()?null:output+String.join("; ",mismatches);
+    }
+
     static String idleSaveBlocker(int lane,PanelPreviewProtocol.LaneSnapshot snapshot,
             PanelPreviewProtocol.Status status,boolean statusFresh,
             GeometryTransactionManager manager) {
+        String records=idleRecordBlocker(lane,snapshot,status,statusFresh);
+        if(records!=null)return records;
         String output="O"+(lane+1)+" ";
-        if(snapshot==null||snapshot.lane!=lane)return output+"snapshot stale or wrong lane";
-        if(!statusFresh||status==null||status.lane!=lane)return output+"status stale or wrong lane";
-        if(manager==null||manager.syncUncertain()||manager.state()!=State.READY)
-            return output+"idle geometry not confirmed";
-        if(status.state!=PanelPreviewProtocol.STATE_IDLE||status.sessionId!=0||
-           status.configPending||!status.persistent||status.hardSyncFault||status.warningObserved||
-           snapshot.pending||!snapshot.persistent||snapshot.activeRevision!=status.activeRevision||
-           snapshot.stagedRevision!=status.stagedRevision||status.activeRevision!=status.renderRevision||
-           status.pixelCapacity!=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels)
-            return output+"idle status/snapshot revision or capacity mismatch";
+        if(manager==null)return output+"manager unavailable";
+        if(manager.syncUncertain()||manager.state()!=State.READY)
+            return output+"manager.state="+manager.state()+" expected=READY; syncUncertain="+manager.syncUncertain()+" expected=false";
         Snapshot confirmed=manager.lastConfirmed();
-        if(confirmed==null||confirmed.lane!=lane||confirmed.revision!=snapshot.activeRevision||
-           !Arrays.equals(confirmed.wire,snapshot.wire))return output+"manager snapshot mismatch";
+        if(confirmed==null)return output+"manager snapshot unavailable";
+        if(confirmed.lane!=lane)return output+"manager.lane="+confirmed.lane+" expected="+lane;
+        if(confirmed.revision!=snapshot.activeRevision)
+            return output+"manager.revision="+confirmed.revision+" snapshot.activeRevision="+snapshot.activeRevision;
+        if(!Arrays.equals(confirmed.wire,snapshot.wire))
+            return output+"manager.snapshot CRC16="+PanelPreviewProtocol.crc16(confirmed.wire)+" readback CRC16="+PanelPreviewProtocol.crc16(snapshot.wire)+" (bytes differ)";
         return null;
+    }
+
+    /** One read-only repair per owner Save, with a separate bounded deadline.
+     * Never authorizes a durable replay; only a freshly matching pair is READY. */
+    static final class IdleSaveRecovery {
+        enum Action { REQUEST_REREAD, WAIT, READY, BLOCK }
+        static final long LIMIT_MS=20_000L;
+        private final long startedMs;
+        private final String initialBlocker;
+        private boolean rereadQueued;
+        IdleSaveRecovery(long now,String blocker) {
+            startedMs=now;initialBlocker=blocker;
+        }
+        void markRereadQueued(){rereadQueued=true;}
+        boolean rereadQueued(){return rereadQueued;}
+        Action evaluate(long now,String blocker,boolean pending) {
+            if(now-startedMs>=LIMIT_MS)return Action.BLOCK;
+            if(!rereadQueued)return Action.REQUEST_REREAD;
+            if(pending)return Action.WAIT;
+            return blocker==null?Action.READY:Action.BLOCK;
+        }
+        String failure(String current) {
+            return current==null?initialBlocker:current;
+        }
     }
 
     static LayoutMapping mapLayout(NativeProject project) {
