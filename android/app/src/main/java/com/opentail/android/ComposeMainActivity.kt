@@ -146,6 +146,10 @@ class ComposeMainActivity : ComponentActivity() {
     // UPDATE status may legitimately require multiple asynchronous reads.
     private val panelSaveAckTimeoutMs = 45_000L
     private val panelSaveSubmittedDrafts = mutableMapOf<Int,String>()
+    // In-memory evidence only. Never restore a controller layout from a local
+    // project, preferences, or an unconfirmed Save receipt.
+    private data class PendingSaveReceipt(val proof:PanelV4DraftCodec.SaveReceipt,val draft:String)
+    private val pendingSaveReceipts=mutableMapOf<Pair<String,Int>,PendingSaveReceipt>()
     private var panelGeometryDraftValid = true
     /** Lane-specific volatile previews. BLE owns the authoritative
      * transaction manager; the editor owns only unsaved UI batching.
@@ -666,6 +670,7 @@ class ComposeMainActivity : ComponentActivity() {
                 }
                 if (panelResult && response.optBoolean("ok") && index in 0..1)
                     response.optJSONObject("output")?.let {
+                        pendingSaveReceipts.remove(ble.authenticatedControllerIdentity() to index)
                         val confirmed = JSONObject(it.toString())
                         outputs[index] = confirmed
                         // Initial/reconnect reads must not erase an edited draft.
@@ -2272,6 +2277,24 @@ class ComposeMainActivity : ComponentActivity() {
                 outputLayouts[lane]=saved
                 outputs[lane]=confirmed
                 outputLoadStatus[lane]="ready"
+                val controller=ble.authenticatedControllerIdentity()
+                val key=controller to lane
+                val receipt=pendingSaveReceipts[key]
+                val recovered=receipt!=null&&receipt.proof.matches(controller,saved)
+                if(recovered) {
+                    pendingSaveReceipts.remove(key)
+                    Log.i("OpenTailPanelSave","previous submitted layout verified by authoritative readback lane="+lane+" revision="+saved.activeRevision)
+                    outputMessage.value="Output "+(lane+1)+" saved layout confirmed after readback."
+                    if(outputDrafts[lane]==receipt?.draft) {
+                        outputDirty[lane]=false
+                        activateLaneState(lane)
+                        clearPanelGeometryPreview("Saved layout confirmed")
+                    }
+                } else if(receipt!=null&&saved.activeRevision>=receipt.proof.expectedRevision) {
+                    // A different confirmed image cannot prove this Save.
+                    // Keep the user's draft, never resend the receipt.
+                    pendingSaveReceipts.remove(key)
+                }
                 if(outputDirty[lane]!=true) {
                     outputDrafts[lane]=confirmed.toString()
                     outputReadbackEpoch[lane]=(outputReadbackEpoch[lane]?:0)+1
@@ -2661,12 +2684,21 @@ class ComposeMainActivity : ComponentActivity() {
             queuedSaveTimedOut(lane,"requested live geometry not yet accepted")
             return
         }
+        val controller=ble.authenticatedControllerIdentity()
+        val receipt=runCatching {
+            PanelV4DraftCodec.SaveReceipt(controller,lane,snapshot,
+                PanelV4DraftCodec.encode(lane,JSONObject(requested),snapshot))
+        }.getOrElse {
+            endQueuedSaveWithoutWrite(lane,"cannot establish durable Save readback evidence")
+            return
+        }
         if(!ble.savePanelV4(lane,requested,expected)) {
             queuedSaveTimedOut(lane,"durable Save transport admission")
             return
         }
         tracePanelSave(lane,"durable Save submitted once; awaiting authoritative readback")
         panelSaveSubmittedDrafts[lane]=requested
+        pendingSaveReceipts[controller to lane]=PendingSaveReceipt(receipt,requested)
         panelSaveDraftBase=null
         panelSaveQueuedLane=-1
         panelSaveQueuedDraft=null
