@@ -113,6 +113,38 @@ public class PanelV4DraftCodecTest {
         assertEquals(522,PanelV4DraftCodec.savedSelectorPixels(actuallySaved));
     }
 
+    @Test public void lostSaveConfirmationAndFreshAppReadOnlyPersistedCounts() throws Exception {
+        java.util.Random random=new java.util.Random(127111L);
+        for(int lane=0;lane<2;lane++)for(int trial=0;trial<17;trial++){
+            int pixels=trial==0?100:1+random.nextInt(PanelV4DraftCodec.MAX_LEDS);
+            PanelPreviewProtocol.LaneSnapshot zero=snapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(lane),7);
+            JSONObject draft=PanelV4DraftCodec.fromSnapshot(zero).put("pixels",pixels);
+            draft.getJSONArray("zones").put(new JSONObject()
+                .put("name","Zone").put("pixels",pixels).put("role","unassigned"));
+            byte[] candidate=PanelV4DraftCodec.encode(lane,draft,zero);
+            assertEquals(0,PanelV4DraftCodec.savedSelectorPixels(PanelV4DraftCodec.fromSnapshot(zero)));
+            // Simulated clean app: no draft, no Save receipt, only controller bytes.
+            assertEquals(0,PanelV4DraftCodec.savedSelectorPixels(PanelV4DraftCodec.fromSnapshot(
+                snapshot(zero.wire,7))));
+            PanelV4DraftCodec.SaveReceipt receipt=new PanelV4DraftCodec.SaveReceipt("controller-A",lane,zero,candidate);
+            assertFalse(receipt.matches("controller-A",zero));
+            assertFalse(receipt.matches("controller-A",snapshot(candidate,8,true,true)));
+            assertFalse(receipt.matches("controller-A",snapshot(candidate,8,false,false)));
+            assertFalse(receipt.matches("controller-A",snapshot(candidate,7)));
+            assertFalse(receipt.matches("controller-A",snapshot(candidate,9)));
+            assertFalse(receipt.matches("controller-B",snapshot(candidate,8)));
+            assertFalse(receipt.matches("controller-A",snapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(1-lane),8)));
+            PanelPreviewProtocol.LaneSnapshot committed=snapshot(candidate,8);
+            assertTrue(receipt.matches("controller-A",committed));
+            assertEquals(pixels,PanelV4DraftCodec.savedSelectorPixels(
+                PanelV4DraftCodec.fromSnapshot(PanelV4DraftCodec.savedLayoutAfterRead(committed,null))));
+            byte[] changed=candidate.clone();put16(changed,2,pixels==1?2:1);
+            assertFalse(receipt.matches("controller-A",snapshot(changed,8)));
+        }
+    }
+
     @Test public void firstRealZoneRetainsFull16BitIdentityAfterReadback() throws Exception {
         byte[] empty=PanelV4LayoutProtocol.expectedFactoryMap(0);
         PanelPreviewProtocol.LaneSnapshot first=snapshot(empty,4);
