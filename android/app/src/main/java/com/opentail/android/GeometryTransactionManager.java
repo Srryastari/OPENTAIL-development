@@ -845,6 +845,15 @@ final class GeometryTransactionManager {
     }
 
 
+    static final class IdlePixelCountMismatch extends IllegalArgumentException {
+        final int lane;
+
+        IdlePixelCountMismatch(int lane,int reported,int saved) {
+            super("Output "+(lane+1)+" pixelCapacity: status="+reported+" snapshot.activePixels="+saved);
+            this.lane=lane;
+        }
+    }
+
     /**
      * Validate the proposed identity/ranges against both authoritative CORE maps
      * before BEGIN. Existing geometry is never implicitly deleted or overwritten
@@ -880,8 +889,10 @@ final class GeometryTransactionManager {
             current[lane]=PanelPreviewProtocol.MapIdentity.parse(snapshot);
             if(current[lane].lane!=lane)
                 throw new IllegalArgumentException("Authoritative map lane identity mismatch");
-            if(status.pixelCapacity!=current[lane].activePixels)
-                throw new IllegalArgumentException("CORE status pixel capacity disagrees with authoritative Panel map");
+            // An idle status describes the saved map. A leased preview reports
+            // the requested live length, which may differ until its owner saves.
+            if(idle&&status.pixelCapacity!=current[lane].activePixels)
+                throw new IdlePixelCountMismatch(lane,status.pixelCapacity,current[lane].activePixels);
             for(PanelPreviewProtocol.MapPanel panel:current[lane].panels) {
                 if(currentZones.containsKey(panel.id))
                     throw new IllegalArgumentException("CORE Panel/Zone ID namespace collision");

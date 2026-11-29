@@ -136,6 +136,7 @@ class ComposeMainActivity : ComponentActivity() {
     private var panelSaveQueuedStartedMs = 0L
     private var panelSaveLastStep = ""
     private var panelIdleSaveRecovery: GeometryTransactionManager.IdleSaveRecovery? = null
+    private var panelBeginRereadLane = -1
     // This is an elapsed-time limit, not 100 Compose polls; verified
     // UPDATE status may legitimately require multiple asynchronous reads.
     private val panelSaveAckTimeoutMs = 45_000L
@@ -681,7 +682,7 @@ class ComposeMainActivity : ComponentActivity() {
                         if(completedSave)activateLaneState(index)
                         if(completedSave && panelGeometryMapping!=null &&
                             panelGeometryActiveLane==index) {
-                            clearPanelGeometryPreview("Panel v4 saved and confirmed. Playback continues from the committed mapping.")
+                            clearPanelGeometryPreview("Saved")
                             if(captureOutput.intValue!=index &&
                                 outputDirty[captureOutput.intValue]==true)
                                 layoutLiveEditPending.value=true
@@ -2428,7 +2429,7 @@ class ComposeMainActivity : ComponentActivity() {
         Log.i("OpenTailPanelSave","lane="+lane+" step="+step)
     }
 
-    private fun endQueuedSaveWithoutWrite(lane:Int, reason:String) {
+    private fun endQueuedSaveWithoutWrite(lane:Int, reason:String, message:String?=null) {
         // A queued request has never begun a durable transfer. Drop only the
         // request, not the editing draft or any other output's preview.
         panelSaveQueuedLane=-1
@@ -2437,7 +2438,7 @@ class ComposeMainActivity : ComponentActivity() {
         panelIdleSaveRecovery=null
         savingOutput.intValue=-1
         tracePanelSave(lane,"BLOCKED "+reason)
-        outputMessage.value="Save not sent: "+reason+". Unsaved draft retained."
+        outputMessage.value=message ?: "Couldn't save. Your edits are still here."
     }
 
     private fun queuedSaveTimedOut(lane:Int, step:String):Boolean {
@@ -2446,9 +2447,27 @@ class ComposeMainActivity : ComponentActivity() {
         tracePanelSave(lane,detail)
         if(SystemClock.elapsedRealtime()-panelSaveQueuedStartedMs < panelSaveAckTimeoutMs)
             return false
-        endQueuedSaveWithoutWrite(lane,detail+" timed out waiting for controller acknowledgement")
+        endQueuedSaveWithoutWrite(lane,detail+" timed out")
         return true
     }
+
+    private fun handlePendingBegin(lane:Int, stage:String) {
+        val blocker=ble.panelBeginBlocker(lane,panelGeometryMapping)
+        val readLane=blocker.idleMismatchLane
+        if(readLane<0) {
+            queuedSaveTimedOut(lane,stage+": "+blocker.detail)
+        } else if(panelBeginRereadLane>=0) {
+            endQueuedSaveWithoutWrite(lane,blocker.detail,layoutReadError(readLane))
+        } else {
+            panelBeginRereadLane=readLane
+            panelIdleSaveRecovery=GeometryTransactionManager.IdleSaveRecovery(
+                SystemClock.elapsedRealtime(),blocker.detail)
+            tracePanelSave(lane,blocker.detail+"; refreshing output layout")
+        }
+    }
+
+    private fun layoutReadError(lane:Int) =
+        "Couldn't confirm Output "+(lane+1)+"'s layout. Your edits are still here."
 
     /**
      * Exactly one owner-selected v4 draft is frozen here. A live BEGIN or
@@ -2474,20 +2493,20 @@ class ComposeMainActivity : ComponentActivity() {
             endQueuedSaveWithoutWrite(lane,"selected output live geometry is unstable or uncertain; reconnect for authoritative snapshot")
             return
         }
-        // Once the metadata-only path encounters a mismatch, the same frozen
-        // Save owns one read-only repair. Do not start a BEGIN or re-encode
-        // from a partial snapshot while that repair is in flight.
+        // The frozen Save owns one read-only repair of the disagreeing lane.
+        // Both outputs participate in identity validation before a live edit.
         val recovery=panelIdleSaveRecovery
         if(recovery!=null) {
-            val blocker=ble.panelIdleSaveBlocker(lane)
-            val rereadPending=ble.idleSaveRereadPending(lane)
+            val readLane=if(panelBeginRereadLane>=0) panelBeginRereadLane else lane
+            val blocker=ble.panelIdleSaveBlocker(readLane)
+            val rereadPending=ble.idleSaveRereadPending(readLane)
             when(recovery.evaluate(SystemClock.elapsedRealtime(),blocker,rereadPending)) {
                 GeometryTransactionManager.IdleSaveRecovery.Action.REQUEST_REREAD -> {
-                    if(ble.requestIdleSaveReread(lane)) {
+                    if(ble.requestIdleSaveReread(readLane)) {
                         recovery.markRereadQueued()
-                        tracePanelSave(lane,"metadata-only Save: serialized reread queued")
+                        tracePanelSave(lane,"serialized reread queued for Output "+(readLane+1))
                     } else {
-                        tracePanelSave(lane,"metadata-only reread admission: "+ble.panelSaveTransportBlocker())
+                        tracePanelSave(lane,"reread admission: "+ble.panelSaveTransportBlocker())
                     }
                     return
                 }
@@ -2501,16 +2520,21 @@ class ComposeMainActivity : ComponentActivity() {
                             (if(rereadPending)"incomplete" else "not admitted")+
                             ": "+ble.panelSaveTransportBlocker()
                         else ble.idleSaveRereadError() ?: recovery.failure(blocker)
-                    endQueuedSaveWithoutWrite(lane,"metadata-only Save reread blocked: "+detail)
+                    endQueuedSaveWithoutWrite(lane,"layout reread blocked: "+detail,layoutReadError(readLane))
                     return
                 }
                 GeometryTransactionManager.IdleSaveRecovery.Action.READY -> {
                     val error=ble.idleSaveRereadError()
                     if(error!=null) {
-                        endQueuedSaveWithoutWrite(lane,"metadata-only Save reread failed: "+error)
+                        endQueuedSaveWithoutWrite(lane,"layout reread failed: "+error,layoutReadError(readLane))
                         return
                     }
-                    tracePanelSave(lane,"metadata-only Save reread agrees; checking frozen draft")
+                    tracePanelSave(lane,"layout reread agrees; checking frozen draft")
+                    if(panelBeginRereadLane>=0) {
+                        panelIdleSaveRecovery=null
+                        // No BEGIN has been sent. Rebuild the plan against the new map.
+                        clearPanelGeometryPreview("Preparing layout…")
+                    }
                 }
             }
         }
@@ -2530,7 +2554,7 @@ class ComposeMainActivity : ComponentActivity() {
         val persisted=GeometryTransactionManager.fromV4SaveCandidate(lane,snapshot.wire)
         val unbegun=panelGeometryMapping==null||!panelGeometryBeginRequested[lane]
         val idleMatches=unbegun&&GeometryTransactionManager.sameLiveGeometry(persisted,upload)
-        if(recovery!=null&&!idleMatches) {
+        if(recovery!=null&&panelBeginRereadLane<0&&!idleMatches) {
             endQueuedSaveWithoutWrite(lane,"metadata-only Save: authoritative physical geometry changed during reread; review draft")
             return
         }
@@ -2539,6 +2563,10 @@ class ComposeMainActivity : ComponentActivity() {
             // idle status must prove that the persisted geometry is rendered.
             val blocker=ble.panelIdleSaveBlocker(lane)
             if(blocker!=null) {
+                if(panelBeginRereadLane>=0) {
+                    endQueuedSaveWithoutWrite(lane,blocker,layoutReadError(lane))
+                    return
+                }
                 tracePanelSave(lane,"metadata-only Save: "+blocker)
                 panelIdleSaveRecovery=GeometryTransactionManager.IdleSaveRecovery(
                     SystemClock.elapsedRealtime(),blocker)
@@ -2553,14 +2581,14 @@ class ComposeMainActivity : ComponentActivity() {
                     return
                 }
                 startPanelGeometryPreview(lane)
-                queuedSaveTimedOut(lane,"BEGIN preparation: "+ble.panelBeginBlocker(lane,panelGeometryMapping))
+                if(!panelGeometryBeginRequested[lane])handlePendingBegin(lane,"BEGIN preparation")
                 return
             }
             if(!panelGeometryBeginRequested[lane]) {
                 // Drive admission from the Save owner, not Layout's page effect.
                 pumpPanelGeometry()
                 if(!panelGeometryBeginRequested[lane]) {
-                    queuedSaveTimedOut(lane,"BEGIN not queued: "+ble.panelBeginBlocker(lane,panelGeometryMapping))
+                    handlePendingBegin(lane,"BEGIN not queued")
                     return
                 }
             }
@@ -2598,11 +2626,13 @@ class ComposeMainActivity : ComponentActivity() {
         panelSaveQueuedDraft=null
         panelSaveQueuedStartedMs=0L
         panelIdleSaveRecovery=null
-        outputMessage.value="One Panel v4 Save submitted · verifying durable controller readback"
+        outputMessage.value="Saving…"
     }
 
     private fun pumpPanelGeometry() {
         val mapping=panelGeometryMapping?:return
+        if(panelSaveQueuedLane==panelGeometryActiveLane&&panelIdleSaveRecovery!=null&&
+            !panelGeometryBeginRequested[panelGeometryActiveLane])return
         if(panelGeometryCommitRequested||panelGeometryCancelRequested) {
             pumpPanelGeometryActions()
             return
@@ -3791,12 +3821,12 @@ class ComposeMainActivity : ComponentActivity() {
                     // disabled button. Never enqueue a duplicate durable Save.
                     if(savingOutput.intValue>=0 || panelSaveQueuedLane>=0 ||
                         panelSaveSubmittedDrafts.containsKey(index)) {
-                        outputMessage.value="Save already in progress; no second write sent"
+                        outputMessage.value="Saving…"
                         return@Pill
                     }
                     try {
                         val saved=ble.lastConfirmedPanelSnapshot(index)
-                            ?: throw IllegalStateException("Read authoritative Panel v4 before saving")
+                            ?: throw IllegalStateException("Waiting for the controller layout")
                         PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)
                         if(!ble.canConfigure()) outputMessage.value="Not authorized"
                         else {
@@ -3809,8 +3839,9 @@ class ComposeMainActivity : ComponentActivity() {
                             panelSaveQueuedStartedMs=SystemClock.elapsedRealtime()
                             panelSaveLastStep=""
                             panelIdleSaveRecovery=null
+                            panelBeginRereadLane=-1
                             panelGeometryEpoch.intValue++ // keeps bounded Save admission checks alive
-                            outputMessage.value="Verifying current live mapping before one Panel v4 Save..."
+                            outputMessage.value="Saving…"
                             activateLaneState(index)
                             pumpPanelQueuedSave()
                         }
@@ -3820,7 +3851,7 @@ class ComposeMainActivity : ComponentActivity() {
                 }
                 Caption(if(!valid) {
                     if(ble.lastConfirmedPanelSnapshot(index)==null)
-                        "Reading Panel v4; Save requires authoritative revision"
+                        "Reading layout…"
                     else validationError
                 } else if(outputs[index]==null) "Loading controller…" else
                     if(outputDirty[index]==true) "Unsaved" else "Controller confirmed",t)

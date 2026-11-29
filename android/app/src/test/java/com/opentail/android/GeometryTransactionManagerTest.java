@@ -986,7 +986,8 @@ public class GeometryTransactionManagerTest {
         GeometryTransactionManager.LayoutMapping mapping=GeometryTransactionManager.mapLayout(project);
         PanelPreviewProtocol.LaneSnapshot left=panelSnapshot(0,623,1,"Left Housing",129,1,"Left Top",0,10);
         PanelPreviewProtocol.LaneSnapshot right=panelSnapshot(1,623,3,"Right Housing",137,3,"Right Top",0,10);
-        PanelPreviewProtocol.Status active=laneStatus(0,PanelPreviewProtocol.STATE_ACTIVE,77,7,623,7,7,7);
+        // The first output is previewing an unsaved length while the second starts.
+        PanelPreviewProtocol.Status active=laneStatus(0,PanelPreviewProtocol.STATE_ACTIVE,77,7,800,7,7,7);
         PanelPreviewProtocol.Status idle=laneStatus(1,PanelPreviewProtocol.STATE_IDLE,0,7,623,7,7,7);
         GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,
             new PanelPreviewProtocol.LaneSnapshot[]{left,right},
@@ -999,6 +1000,26 @@ public class GeometryTransactionManagerTest {
             fail("COMMITTING must block a second lane BEGIN");
         } catch(IllegalArgumentException expected) {
             assertTrue(expected.getMessage().contains("stable, persistent geometry"));
+        }
+    }
+
+    @Test public void beginIdentifiesIdleLaneWithDifferentSavedAndReportedCounts() throws Exception {
+        GeometryTransactionManager.LayoutMapping mapping=GeometryTransactionManager.mapLayout(
+            new NativeProject(new FakeProjectStorage().prefs));
+        for(int lane=0;lane<2;lane++) {
+            PanelPreviewProtocol.LaneSnapshot[] snapshots={
+                panelSnapshot(0,lane==0?100:0,0,"",0,0,"",0,0),
+                panelSnapshot(1,lane==1?100:0,0,"",0,0,"",0,0)};
+            PanelPreviewProtocol.Status[] statuses={idlePanelStatus(0,7,0),idlePanelStatus(1,7,0)};
+            try {
+                GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,snapshots,statuses);
+                fail("BEGIN must wait for matching idle records");
+            } catch(GeometryTransactionManager.IdlePixelCountMismatch mismatch) {
+                assertEquals(lane,mismatch.lane);
+                assertTrue(mismatch.getMessage().contains("status=0 snapshot.activePixels=100"));
+            }
+            statuses[lane]=idlePanelStatus(lane,7,100);
+            GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,snapshots,statuses);
         }
     }
 

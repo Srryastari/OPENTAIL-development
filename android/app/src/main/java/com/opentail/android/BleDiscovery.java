@@ -637,7 +637,7 @@ final class BleDiscovery {
             boolean idle=status.state==PanelPreviewProtocol.STATE_IDLE&&
                 status.sessionId==0&&manager.state()==GeometryTransactionManager.State.READY;
             boolean retainedPreview=status.state==PanelPreviewProtocol.STATE_ACTIVE&&
-                status.sessionId!=0&&status.leaseRemainingMs>0&&
+                status.sessionId!=0&&status.sessionId==manager.sessionId()&&status.leaseRemainingMs>0&&
                 manager.state()==GeometryTransactionManager.State.ACTIVE;
             if(i==lane?!idle:!(idle||retainedPreview))
                 return output+"status="+status.state+" manager="+manager.state();
@@ -693,24 +693,42 @@ final class BleDiscovery {
         if(panelCancelQueued)return "panelCancelQueued";
         return null;
     }
-    String panelBeginBlocker(int lane,GeometryTransactionManager.LayoutMapping mapping) {
+    static final class BeginBlocker {
+        final String detail;
+        final int idleMismatchLane;
+
+        BeginBlocker(String detail) {
+            this(detail,-1);
+        }
+        BeginBlocker(String detail,int idleMismatchLane) {
+            this.detail=detail;
+            this.idleMismatchLane=idleMismatchLane;
+        }
+    }
+
+    BeginBlocker panelBeginBlocker(int lane,GeometryTransactionManager.LayoutMapping mapping) {
         String ready=panelGeometryReadyBlocker(lane);
-        if(ready!=null)return ready;
+        if(ready!=null)return new BeginBlocker(ready);
         String queued=panelControlQueueBlocker();
-        if(queued!=null)return queued;
-        if(panelPreviewControl==null)return "Panel control characteristic unavailable";
-        if(mapping==null)return "preview mapping not prepared";
-        try {GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,
-            panelConfirmedSnapshots.clone(),panelStatuses.clone());}
-        catch(IllegalArgumentException ex){return "geometry preflight: "+ex.getMessage();}
+        if(queued!=null)return new BeginBlocker(queued);
+        if(panelPreviewControl==null)return new BeginBlocker("Panel control characteristic unavailable");
+        if(mapping==null)return new BeginBlocker("preview mapping not prepared");
+        try {
+            GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,
+                panelConfirmedSnapshots.clone(),panelStatuses.clone());
+        } catch(GeometryTransactionManager.IdlePixelCountMismatch mismatch) {
+            return new BeginBlocker(mismatch.getMessage(),mismatch.lane);
+        } catch(IllegalArgumentException ex) {
+            return new BeginBlocker("geometry preflight: "+ex.getMessage());
+        }
         PanelPreviewProtocol.Status status=panelStatuses[lane];
         if(mapping.lane(lane).activePixels!=status.pixelCapacity&&
-           !panelCapabilities.supportsLiveCapacity())return "firmware live capacity capability unavailable";
+           !panelCapabilities.supportsLiveCapacity())return new BeginBlocker("firmware live capacity capability unavailable");
         GeometryTransactionManager.Snapshot confirmed=panelGeometryManagers[lane].lastConfirmed();
         if(confirmed==null||confirmed.revision!=panelConfirmedSnapshots[lane].activeRevision||
            !Arrays.equals(confirmed.wire,panelConfirmedSnapshots[lane].wire))
-            return "O"+(lane+1)+" manager snapshot mismatch";
-        return "BEGIN not admitted; manager="+panelGeometryManagers[lane].state();
+            return new BeginBlocker("O"+(lane+1)+" manager snapshot mismatch");
+        return new BeginBlocker("BEGIN not admitted; manager="+panelGeometryManagers[lane].state());
     }
     String panelSaveTransportBlocker() {
         String control=panelControlQueueBlocker();
@@ -3135,8 +3153,7 @@ final class BleDiscovery {
                             new GeometryTransactionManager.Snapshot(snapshot.lane,
                                 snapshot.activeRevision,snapshot.wire));
                         panelSaveFinish(true,
-                            (panelSavePhase==7?"Start Fresh confirmed · revision ":"Panel v4 Saved · revision ")+
-                            snapshot.activeRevision,result);
+                            panelSavePhase==7?"Start Fresh confirmed · revision "+snapshot.activeRevision:"Saved",result);
                     }catch(Exception ex){
                         panelSaveFinish(false,"Panel v4 readback decode failed; outcome unknown",null);
                     }
