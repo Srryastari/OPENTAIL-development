@@ -40,4 +40,14 @@ menu "OpenTail CORE Alpha"
       This is a software ceiling, NOT a measured current limiter. Values
       above the default must not be selected without documented bench
       evidence for the installed supply, fuse, wiring, connectors and LED load.
+  config OPENTAIL_SHOW_BRIGHTNESS_LIMIT
+    int "Show Mode 8-bit brightness ceiling (bench only)"
+    range 1 255
+    default 255
+    help
+      Owner-authorized full-range Show Mode output. 255 is the full
+      digital channel range, NOT a current limiter or thermal guarantee.
+      Trigger, commissioning, demo and Pixel Probe retain the independent
+      bench safety ceiling above. Verify supply, fuse, connectors, wiring
+      and LED load before testing high brightness; use a small fused load.
 endmenu

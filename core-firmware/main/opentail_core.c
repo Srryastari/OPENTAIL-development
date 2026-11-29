@@ -3861,9 +3861,12 @@ static void led_task(void *p) {
                        }
                        if(decorated)c=ot_om_calibrate(c,output);
                    }
-                   /* One final ratio-preserving ceiling covers solid/show,
-                    * Startup/Shutdown, effects, trigger and diagnostics. */
-                   c=ot_om_limit_brightness(c,(uint8_t)OT_MAX_BRIGHTNESS);
+                   /* Full-range continuous Show brightness is independent
+                    * of the locked bench trigger/diagnostic safety ceiling.
+                    * Physical and diagnostic ownership always wins. */
+                   if(ot_om_full_range_show(fx_here,trigger_here,diagnostic_here))
+                       c=ot_om_limit_brightness(c,OT_SHOW_BRIGHTNESS_LIMIT);
+                   else c=ot_om_limit_brightness(c,(uint8_t)OT_MAX_BRIGHTNESS);
                    if(diagnostic_here&&local_diag.mode==OT_PZ_DIAG_PROBE&&
                       local_diag.lane==(uint8_t)ch&&local_diag.endpoint==px&&
                       (c.r!=0u||c.g!=0u||c.b!=0u))

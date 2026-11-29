@@ -27,6 +27,18 @@ int main(void){
                                                        OT_MAX_BRIGHTNESS_LIMIT);
         assert(peak(output)==expected);
     }
+    /* All 256 values survive the full-range Show ceiling exactly on
+     * steady neutral-calibration white; overrides retain the bench limit. */
+    for(unsigned b=0;b<=255u;b++){
+        const uint8_t v=(uint8_t)b;
+        const uint8_t expected=(uint8_t)(b>OT_SHOW_BRIGHTNESS_LIMIT?OT_SHOW_BRIGHTNESS_LIMIT:b);
+        same(ot_om_limit_brightness((ot_rgb_t){v,v,v},OT_SHOW_BRIGHTNESS_LIMIT),
+             expected,expected,expected);
+    }
+    for(unsigned mask=0;mask<8u;mask++)
+        assert(ot_om_full_range_show((mask&1u)!=0,(mask&2u)!=0,(mask&4u)!=0)==(mask==1u));
+    printf("PASS Show brightness: all 256 values, ceiling=%u, physical/diagnostic override ceiling=%u\\n",
+           (unsigned)OT_SHOW_BRIGHTNESS_LIMIT,(unsigned)OT_MAX_BRIGHTNESS);
     const ot_rgb_t full[]={{255u,0u,0u},{0u,255u,0u},
                            {0u,0u,255u},{255u,255u,255u}};
     for(unsigned i=0;i<sizeof(full)/sizeof(full[0]);i++){

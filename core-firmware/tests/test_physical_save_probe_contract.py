@@ -130,6 +130,9 @@ assert "commissioning_color[ch]=ot_pz_fallback_color(ch,physical,255u)" in rende
 assert "render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels," in render
 assert "local_diag.lane==ch" in render
 assert "bool trigger_here=commissioning_owned[ch]" in render
+assert "if(ot_om_full_range_show(fx_here,trigger_here,diagnostic_here))" in render
+assert "c=ot_om_limit_brightness(c,OT_SHOW_BRIGHTNESS_LIMIT);" in render
+assert "else c=ot_om_limit_brightness(c,(uint8_t)OT_MAX_BRIGHTNESS);" in render
 assert "SHOW_FRAME_TIMING render=" in render
 assert "ot_pz_diag_render(&local_diag" in render
 assert "PIXEL_PROBE_ACCEPT" in core and "PIXEL_PROBE_REJECT" in core

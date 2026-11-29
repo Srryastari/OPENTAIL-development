@@ -5,6 +5,10 @@
 
 /* Preserve RGB ratios while applying the controller's reported software
  * ceiling once, at the final CORE pixel boundary. */
+/* Only continuous Show pixels may use the separate full-range ceiling. */
+static inline bool ot_om_full_range_show(bool show,bool physical,bool diagnostic){
+    return show&&!physical&&!diagnostic;
+}
 static inline ot_rgb_t ot_om_limit_brightness(ot_rgb_t color,uint8_t ceiling){
     const uint8_t peak=color.r>color.g?(color.r>color.b?color.r:color.b):
                                       (color.g>color.b?color.g:color.b);
