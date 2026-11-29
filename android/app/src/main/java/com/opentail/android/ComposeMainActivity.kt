@@ -451,7 +451,7 @@ class ComposeMainActivity : ComponentActivity() {
                     ?: throw java.io.IOException("Cannot open selected document")
                 val data = input.bufferedReader().use { reader -> NativeProjectDocumentIo.readBounded(reader) }
                 val imported = project.importJson(data)
-                outputMessage.value = if (imported) "Design imported" else "Invalid v4 project"
+                outputMessage.value = if (imported) "Local project imported" else "Invalid v4 project"
                 if (imported) refreshLoadedProject()
             } catch (e: Exception) { outputMessage.value = "Import failed: " + (e.message ?: "invalid file") }
         }
@@ -462,7 +462,7 @@ class ComposeMainActivity : ComponentActivity() {
                 val output = contentResolver.openOutputStream(uri)
                     ?: throw java.io.IOException("Cannot open output document")
                 output.bufferedWriter().use { it.write(project.exportJson()) }
-                outputMessage.value = "Design exported"
+                outputMessage.value = "Local project exported"
             } catch (e: Exception) { outputMessage.value = "Export failed: " + (e.message ?: "storage error") }
         }
     }
@@ -1408,8 +1408,8 @@ class ComposeMainActivity : ComponentActivity() {
         // an idle renderer is black even when all hardware zones are configured.
         // The approved 30 capsules must not silently become colorless in either
         // case. Static configured roles are NOT presented as live FX frames.
-        val projectPaint = remember(localRevision) {
-            runCatching { ExactLedFrame.fromProjectModel(project) }.getOrNull()
+        val projectPaint = remember(localRevision,offlinePreview.value) {
+            if(offlinePreview.value) runCatching { ExactLedFrame.fromProjectModel(project) }.getOrNull() else null
         }
         val actualFrame = coreFrame.value
         val hasLiveColors = remember(actualFrame) { actualFrame != null &&
@@ -1420,13 +1420,12 @@ class ComposeMainActivity : ComponentActivity() {
             offlinePreview.value && hasProjectColors -> projectPaint
             offlinePreview.value -> null
             hasLiveColors -> actualFrame
-            hasProjectColors -> projectPaint
             else -> null
         }
         val readback = outputs[captureOutput.intValue]
         val configuredZones = readback?.optJSONArray("zones")
         val configuredPixels = readback?.optInt("pixels",0)?.coerceAtLeast(0) ?: 0
-        val useConfiguredColors = frame == null && configuredPixels > 0 &&
+        val useConfiguredColors = !offlinePreview.value && frame == null && configuredPixels > 0 &&
             configuredZones != null && configuredZones.length() > 0
         // Phone animation is local even while connected. Controller snapshots
         // are optional, manual diagnostics and never an automatic BLE loop.
@@ -1486,8 +1485,8 @@ class ComposeMainActivity : ComponentActivity() {
                     actualFrame != null && !offlinePreview.value -> CorePreviewEvidence.label(
                         actualFrame,captureMessage.value,useConfiguredColors || frame?.origin == ExactLedFrame.Origin.PROJECT)
                     useConfiguredColors -> "Configured zone colors"
+                    offlinePreview.value && hasProjectColors -> "Project pixel colors"
                     offlinePreview.value -> "Offline design preview"
-                    hasProjectColors -> "Project pixel colors"
                     else -> CorePreviewEvidence.label(null,captureMessage.value,false)
                 }, Modifier.weight(1f),color=t.muted,fontSize=14.sp)
                 Box(Modifier.size(24.dp).semantics { contentDescription="Refresh LED preview" }
@@ -1889,11 +1888,11 @@ class ComposeMainActivity : ComponentActivity() {
         if (pendingLoad in 0 until presets.length()) {
             AlertDialog(containerColor=t.surface, onDismissRequest = { pendingLoad = -1 },
                 title = { Text("Replace current design?") },
-                text = { Text("Loading this preset replaces the current local project. Export a backup first if needed.") },
+                text = { Text("Loading this preset replaces the settings in your local project. Export a backup to keep a copy.") },
                 confirmButton = { Pill("Load preset", t, true) {
                     val preset=presets.optJSONObject(pendingLoad)
                     val restored = NativePresetRestore.load(project,prefs,preset)
-                    presetStatus = if (restored) "Preset loaded"
+                    presetStatus = if (restored) "Preset loaded on this phone"
                         else "Preset restore failed; previous design retained"
                     if (restored) {
                         if(preset?.has("fxId")==true)
@@ -1913,7 +1912,7 @@ class ComposeMainActivity : ComponentActivity() {
         var expanded by remember { mutableStateOf<String?>(null) }
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.SpaceBetween) {
-            Text("Your lighting",color=t.fg,fontWeight=FontWeight.SemiBold)
+            Text("Local project lights",color=t.fg,fontWeight=FontWeight.SemiBold)
             Pill("+ Add light",t) {
                 val place=project.zoneCount()
                 if(project.addZoneAt("New light",0,place)) {
@@ -2026,7 +2025,6 @@ class ComposeMainActivity : ComponentActivity() {
         // on unsaved live geometry until the user saves or explicitly stops.
         Title("Layout", t)
         EffectsPreview(t, selectedEffect.intValue)
-        var name by remember(projectLoadRevision.intValue) { mutableStateOf(project.name()) }
         var editingId by remember(projectLoadRevision.intValue) {
             mutableStateOf<String?>(null) // collapse cards on Layout page entry
         }
@@ -2051,13 +2049,6 @@ class ComposeMainActivity : ComponentActivity() {
                 } else {
                     val lane=captureOutput.intValue
                     Caption("O"+(lane+1)+" · "+PanelV4DraftCodec.savedSelectorPixels(outputs[lane])+" saved LEDs",t)
-                }
-            }
-            Field(name,"Project name",t) {
-                name=it
-                if(it.trim().isNotEmpty()) {
-                    if (project.name(it)) refresh()
-                    else name = project.name() // restore last committed value
                 }
             }
             if(layoutMessage.isNotEmpty()) Caption(layoutMessage,t)
@@ -2351,20 +2342,13 @@ class ComposeMainActivity : ComponentActivity() {
             val left=ble.lastConfirmedPanelSnapshot(0)
             val right=ble.lastConfirmedPanelSnapshot(1)
             if(left==null||right==null)throw IllegalStateException("Both confirmed CORE snapshots are required")
-            val snapshots=arrayOf(left,right)
             // The controller's verified Panel v4 maps are the baseline for
             // physical editing. An unsaved imported multi-range layout must
             // never be projected through the contiguous NativeProject model.
             val savedMapping=GeometryTransactionManager.LayoutMapping(arrayOf(
                 GeometryTransactionManager.fromV4SaveCandidate(0,left.wire),
                 GeometryTransactionManager.fromV4SaveCandidate(1,right.wire)))
-            val advancedSaved=PanelV4DraftCodec.fromSnapshot(snapshots[lane])
-                .optBoolean("v4_advanced",false)
-            val projected=if(outputDirty[lane]==true||advancedSaved) savedMapping
-                else savedMapping.withLane(lane,
-                    GeometryTransactionManager.mapLayout(project)
-                        .withRolesFromSnapshots(snapshots).lane(lane))
-            val mapping=withCurrentEditorDraft(projected,lane)
+            val mapping=withCurrentEditorDraft(savedMapping,lane)
             val mtu=ble.panelUpdateMtu()
             val batches=arrayOf(
                 if(lane==0) mapping.lane(0).descriptorBatches(left,mtu) else emptyList(),
@@ -2403,15 +2387,7 @@ class ComposeMainActivity : ComponentActivity() {
         try {
             val roleBase=panelGeometryQueuedTarget?:panelGeometryPlanTarget?:
                 panelGeometryAppliedMapping?:panelGeometryMapping!!
-            val confirmed=ble.lastConfirmedPanelSnapshot(panelGeometryActiveLane)
-            val advancedSaved=confirmed?.let {
-                PanelV4DraftCodec.fromSnapshot(it).optBoolean("v4_advanced",false)
-            } ?: false
-            val projected=if(outputDirty[panelGeometryActiveLane]==true||advancedSaved) roleBase
-                else roleBase.withLane(panelGeometryActiveLane,
-                    GeometryTransactionManager.mapLayout(project)
-                        .withRolesFrom(roleBase).lane(panelGeometryActiveLane))
-            val target=withCurrentEditorDraft(projected,panelGeometryActiveLane)
+            val target=withCurrentEditorDraft(roleBase,panelGeometryActiveLane)
             panelGeometryDraftValid=true
             if(panelGeometryPlanTarget!=null||panelGeometryAppliedMapping==null) {
                 panelGeometryQueuedTarget=target
@@ -3403,7 +3379,16 @@ class ComposeMainActivity : ComponentActivity() {
             }
         }
         Panel(t) {
-            Title("Projects", t)
+            Title("Local project", t)
+            var name by remember(projectLoadRevision.intValue) { mutableStateOf(project.name()) }
+            Field(name,"Project name",t) {
+                name=it
+                if(it.trim().isNotEmpty()) {
+                    if (project.name(it)) refresh()
+                    else name = project.name() // restore last committed value
+                }
+            }
+            Caption("Custom settings and presets saved on this phone.",t)
             Pill("Export design JSON", t) { exporter.launch("opentail-project.json") }
             Pill("Import design JSON", t) { importer.launch(arrayOf("application/json", "text/plain")) }
         }
@@ -3686,23 +3671,17 @@ class ComposeMainActivity : ComponentActivity() {
                     outputMessage.value="First section could not acquire a valid output and Panel identity; no live mapping sent"
                     return
                 }
-                val mapped=runCatching { GeometryTransactionManager.mapLayout(project).lane(index) }
-                    .getOrElse {
-                        outputMessage.value="Controller geometry rejected first section: "+it.message
-                        return
-                    }
-                val first=mapped.zones.firstOrNull { it.section==0 }
-                val firstPanel=mapped.panels.firstOrNull { it.id==first?.panelId }
-                if(first==null||firstPanel==null) {
-                    outputMessage.value="First section has no stable Panel/Zone identity; no live update sent"
+                val section=project.zone(position) ?: return
+                val panelAlias=section.optInt("physicalPanelId",0)
+                val panelName=section.optString("physicalPanelName","")
+                if(panelAlias !in 1..127 || panelName.isBlank()) {
+                    outputMessage.value="First section needs a valid Panel identity"
                     return
                 }
                 edit {
-                    // Panel Preview v2 resolves local aliases into stable
-                    // full 16-bit identities before accepting live ranges.
-                    val panelFull=0x8000 or (firstPanel.id and 0xff)
-                    val zoneFull=0x4000 or (first.id and 0xff)
-                    it.put("panel_id",panelFull).put("panel_name",firstPanel.name)
+                    val panelFull=it.optInt("panel_id",0).takeIf { id -> id>0 } ?: (0x8000 or panelAlias)
+                    val zoneFull=0x4000 or (129+index*8)
+                    it.put("panel_id",panelFull).put("panel_name",it.optString("panel_name",panelName))
                     it.getJSONArray("zones").put(JSONObject()
                         .put("id",zoneFull).put("panel_id",panelFull)
                         .put("name",label).put("pixels",newTotal).put("role","unassigned"))

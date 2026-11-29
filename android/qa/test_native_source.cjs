@@ -300,7 +300,7 @@ assert(!settings.includes('Developer · Trigger Testing') &&
        !settings.includes('Developer · Controller playback') &&
        !settings.includes('Reset Configuration') &&
        !settings.includes('SettingsRow("Controller"') &&
-       settings.includes('Title("Projects", t)') &&
+       settings.includes('Title("Local project", t)') &&
        settings.includes('exporter.launch("opentail-project.json")') &&
        settings.includes('importer.launch(arrayOf("application/json", "text/plain"))') &&
        settings.includes('ble.readFxCapabilities()') &&
@@ -1610,14 +1610,16 @@ assert(compose.includes('fun applyPhysicalRanges(next: JSONObject): Boolean') &&
   compose.includes('fun adjustZone(zoneIndex: Int, newLength: Int)'),
   'Manual zero-based physical offsets must retain explicit v4 range slots and active capacity');
 
-// Independent physical outputs: do not overlay local design-project geometry
-// onto the OTHER verified lane while current lane is being live-edited.
-assert(compose.includes('else savedMapping.withLane(lane,') &&
-  compose.includes('else roleBase.withLane(panelGeometryActiveLane,') &&
-  compose.includes('withCurrentEditorDraft(projected,lane)') &&
-  compose.includes('withCurrentEditorDraft(projected,panelGeometryActiveLane)'),
-  'Both outputs must preserve unedited authoritative Panel v4 geometry');
-
+// Loading saved phone settings must never project a local layout over either controller lane.
+const previewSetup = compose.split('private fun startPanelGeometryPreview(')[1]
+  .split('private fun beginNextPanelGeometryPlan(')[0];
+assert(previewSetup.includes('withCurrentEditorDraft(savedMapping,lane)') &&
+  previewSetup.includes('withCurrentEditorDraft(roleBase,panelGeometryActiveLane)') &&
+  !compose.includes('GeometryTransactionManager.mapLayout(project)') &&
+  !finalLayout.includes('Field(name,"Project name",t)') &&
+  settings.includes('Field(name,"Project name",t)') &&
+  !previewSrc.includes('\n            hasProjectColors -> projectPaint'),
+  'Local projects are for phone authoring; only controller readback and explicit lane edits supply live geometry');
 
 // P0 bonded first-owner recovery regression (2026-11-14 physical bench).
 // The GATT link and Android OS bond can succeed while OpenTail owner HMAC
