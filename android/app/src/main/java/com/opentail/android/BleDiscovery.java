@@ -731,11 +731,16 @@ final class BleDiscovery {
     boolean readPanelStatus() {
         if(!canControl() || panelPreviewStatus==null || panelCapabilities==null ||
            !panelCapabilities.supportsPreviewV2())return false;
+        // A generic read must not replace an expected-lane ACK or its retry.
+        if(panelReadPending||panelReadQueued!=0)return true;
         panelStatusReadRetries=0;panelStatusRetryLease++;
         panelReadQueued=2;pumpQueue();return true;
     }
     boolean readPanelLaneSnapshot(int lane) {
         if(lane<0||lane>1||!canReadPanelPreview())return false;
+        // A second caller must not silently replace a queued lane's request.
+        if(panelSnapshotQueuedLane>=0)return panelSnapshotQueuedLane==lane;
+        if(panelSnapshotBusy&&panelSnapshotLane==lane)return true;
         panelSnapshotFresh[lane]=false;panelStatusFresh[lane]=false;
         panelSnapshotQueuedLane=lane;pumpQueue();return true;
     }
@@ -1963,6 +1968,13 @@ final class BleDiscovery {
             int index=queuedOutputRead;
             clearQueuedOutputRead();
             beginOutputRead(index);
+            return;
+        }
+        // The firmware status characteristic describes the last selected
+        // lane. Complete a queued lane-specific ACK before another Panel
+        // control or snapshot can change that selection. STOP remains first.
+        if(panelReadQueued==2&&panelStatusExpectedLane>=0) {
+            startPanelRead();
             return;
         }
         if(panelCancelQueued) {
