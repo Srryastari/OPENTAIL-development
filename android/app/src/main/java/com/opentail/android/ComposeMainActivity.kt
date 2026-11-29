@@ -557,23 +557,7 @@ class ComposeMainActivity : ComponentActivity() {
         ble.setPanelSnapshotListener { snapshot ->
             runOnUiThread {
                 if(snapshot!=null) {
-                    // v4 is the only source of saved Layout values.
-                    runCatching { PanelV4DraftCodec.fromSnapshot(snapshot) }
-                        .onSuccess { confirmed ->
-                            val lane=snapshot.lane
-                            outputLayouts[lane]=snapshot
-                            outputs[lane]=JSONObject(confirmed.toString())
-                            outputLoadStatus[lane]="ready"
-                            if(outputDirty[lane]!=true) {
-                                outputDrafts[lane]=confirmed.toString()
-                                outputReadbackEpoch[lane]=(outputReadbackEpoch[lane]?:0)+1
-                            }
-                            layoutDraftZoneCounts[lane]=confirmed.optJSONArray("zones")?.length()?:0
-                        }
-                        .onFailure {
-                            outputLoadStatus[snapshot.lane]="error"
-                            outputMessage.value="Panel v4 readback rejected: "+it.message
-                        }
+                    updateSavedLayout(snapshot)
                     onPanelGeometrySnapshot(snapshot)
                 }
             }
@@ -663,11 +647,12 @@ class ComposeMainActivity : ComponentActivity() {
                 val response = JSONObject(raw)
                 outputMessage.value = response.optString("message", "CORE output result")
                 val index = response.optInt("index", -1)
-                val completedSave = index == savingOutput.intValue && response.optBoolean("panelResult")
+                val panelResult=response.optBoolean("panelResult")
+                val completedSave = index == savingOutput.intValue && panelResult
                 val submittedDraft = panelSaveSubmittedDrafts[index]
                 val ownerEditedAfterSave = submittedDraft!=null &&
                     outputDrafts[index]!=submittedDraft
-                if(index in 0..1)
+                if(panelResult && index in 0..1)
                     outputLoadStatus[index] = if(response.optBoolean("ok")) "ready" else "error"
                 if (completedSave) {
                     // Only byte-identical readback is durable confirmation.
@@ -679,7 +664,7 @@ class ComposeMainActivity : ComponentActivity() {
                     savingOutput.intValue = -1
                     panelSaveSubmittedDrafts.remove(index)
                 }
-                if (response.optBoolean("ok") && index in 0..1)
+                if (panelResult && response.optBoolean("ok") && index in 0..1)
                     response.optJSONObject("output")?.let {
                         val confirmed = JSONObject(it.toString())
                         outputs[index] = confirmed
@@ -2059,7 +2044,14 @@ class ComposeMainActivity : ComponentActivity() {
             LightingDirectory(t)
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                 Text("Controller / Layout",Modifier.weight(1f),color=t.fg,fontSize=16.sp,fontWeight=FontWeight.Bold)
-                Caption(project.pixelCount().toString()+" LEDs",t)
+                if(outputs[0]!=null && outputs[1]!=null) {
+                    val savedTotal=PanelV4DraftCodec.savedSelectorPixels(outputs[0])+
+                        PanelV4DraftCodec.savedSelectorPixels(outputs[1])
+                    Caption(savedTotal.toString()+" saved LEDs",t)
+                } else {
+                    val lane=captureOutput.intValue
+                    Caption("O"+(lane+1)+" · "+PanelV4DraftCodec.savedSelectorPixels(outputs[lane])+" saved LEDs",t)
+                }
             }
             Field(name,"Project name",t) {
                 name=it
@@ -2267,6 +2259,38 @@ class ComposeMainActivity : ComponentActivity() {
             panelGeometryMessage.value="CORE output 1 read is busy; retry when connected"
         }
         panelGeometryRevision.intValue++
+    }
+
+    private fun updateSavedLayout(snapshot: PanelPreviewProtocol.LaneSnapshot) {
+        val lane=snapshot.lane
+        val saved=PanelV4DraftCodec.savedLayoutAfterRead(snapshot,outputLayouts[lane])
+        if(saved==null) {
+            outputLayouts.remove(lane)
+            outputs.remove(lane)
+            outputLoadStatus[lane]=if(snapshot.pending) "loading" else "error"
+            if(outputDirty[lane]!=true) {
+                layoutDraftZoneCounts.remove(lane)
+                if(outputDrafts.remove(lane)!=null)
+                    outputReadbackEpoch[lane]=(outputReadbackEpoch[lane]?:0)+1
+            }
+            return
+        }
+        if(saved!==snapshot)return
+        runCatching { PanelV4DraftCodec.fromSnapshot(saved) }
+            .onSuccess { confirmed ->
+                outputLayouts[lane]=saved
+                outputs[lane]=confirmed
+                outputLoadStatus[lane]="ready"
+                if(outputDirty[lane]!=true) {
+                    outputDrafts[lane]=confirmed.toString()
+                    outputReadbackEpoch[lane]=(outputReadbackEpoch[lane]?:0)+1
+                    layoutDraftZoneCounts[lane]=confirmed.optJSONArray("zones")?.length()?:0
+                }
+            }
+            .onFailure {
+                outputLoadStatus[lane]="error"
+                outputMessage.value="Couldn't read the saved layout."
+            }
     }
 
     private fun onPanelGeometrySnapshot(snapshot: PanelPreviewProtocol.LaneSnapshot) {
@@ -3459,8 +3483,9 @@ class ComposeMainActivity : ComponentActivity() {
             var reads=0
             while(ble.canConfigure() && outputLayouts[index]==null &&
                 SystemClock.elapsedRealtime()<deadline) {
+                val lastRead=ble.lastConfirmedPanelSnapshot(index)
                 if(ble.canReadPanelPreview() && !ble.panelSnapshotPending(index) &&
-                    ble.lastConfirmedPanelSnapshot(index)==null) {
+                    (lastRead==null||lastRead.pending||!lastRead.persistent)) {
                     if(reads>=2)break
                     if(ble.readPanelLaneSnapshot(index)) {
                         reads++
@@ -3798,7 +3823,6 @@ class ComposeMainActivity : ComponentActivity() {
             Field(draft.optString("name"), "Output name", t) { value ->
                 edit { it.put("name", value) }
             }
-            Caption("Pixels (0–" + outputLimit + "; a zero-LED draft stays local until configured)", t)
             Field(outputCountText, "Pixel count", t) { value ->
                 outputCountText = value.filter(Char::isDigit).take(5)
                 outputCountText.toIntOrNull()?.let(::adjustOutput)

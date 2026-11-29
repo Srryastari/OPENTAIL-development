@@ -26,6 +26,16 @@ final class PanelV4DraftCodec {
     static int savedSelectorPixels(JSONObject confirmedOutput) {
         return confirmedOutput==null?0:Math.max(0,confirmedOutput.optInt("pixels",0));
     }
+    /** Keep the last saved layout during staging; another lane cannot supply it. */
+    static PanelPreviewProtocol.LaneSnapshot savedLayoutAfterRead(
+            PanelPreviewProtocol.LaneSnapshot read,PanelPreviewProtocol.LaneSnapshot previous) {
+        if(read==null)return null;
+        if(!read.pending)return read.persistent?read:null;
+        if(previous==null||previous.lane!=read.lane||previous.pending||!previous.persistent)
+            return null;
+        return previous;
+    }
+
     private static int u8(byte b){ return b&255; }
     private static int u16(byte[] b,int offset){ return u8(b[offset])|(u8(b[offset+1])<<8); }
     private static void put16(byte[] b,int offset,int number) {

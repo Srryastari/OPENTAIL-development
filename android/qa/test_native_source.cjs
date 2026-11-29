@@ -1470,6 +1470,11 @@ assert(finalLayout.includes('LightingDirectory(t)') &&
 // Owner 0/522 discrepancy regression: saved Panel v4 and unsaved O2 draft
 // must be distinguished, and local discard must be lane-specific and inert.
 assert(finalOutput.includes('PanelV4DraftCodec.savedSelectorPixels(outputs[which])') &&
+  compose.includes('PanelV4DraftCodec.savedLayoutAfterRead(snapshot,outputLayouts[lane])') &&
+  compose.includes('if (panelResult && response.optBoolean("ok") && index in 0..1)') &&
+  finalLayout.includes('PanelV4DraftCodec.savedSelectorPixels(outputs[0])') &&
+  !finalLayout.includes('Caption(project.pixelCount().toString()+" LEDs"') &&
+  !finalOutput.includes('Caption("Pixels (0–"') &&
   finalOutput.includes('Unsaved draft · ') &&
   finalOutput.includes('Discard O') &&
   finalOutput.includes('outputDrafts[index]=confirmed.toString()') &&

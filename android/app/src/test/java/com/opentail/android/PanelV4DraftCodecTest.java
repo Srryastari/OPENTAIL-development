@@ -13,11 +13,16 @@ public class PanelV4DraftCodecTest {
         System.arraycopy(chars,0,b,at,chars.length);
     }
     private static PanelPreviewProtocol.LaneSnapshot snapshot(byte[] wire,int revision) {
+        return snapshot(wire,revision,false,true);
+    }
+    private static PanelPreviewProtocol.LaneSnapshot snapshot(byte[] wire,int revision,
+            boolean pending,boolean persistent) {
         byte[] header=new byte[14];
         header[0]=3;header[1]=(byte)0x81;header[2]=wire[1];
         put16(header,4,wire.length);put16(header,6,PanelPreviewProtocol.crc16(wire));
         put16(header,8,revision);put16(header,10,revision);
-        header[13]=1;
+        header[12]=(byte)(pending?1:0);
+        header[13]=(byte)(persistent?1:0);
         PanelPreviewProtocol.SnapshotHeader parsed=
             PanelPreviewProtocol.SnapshotHeader.parse(header,wire[1]&255);
         parsed.verify(wire,wire[1]&255);
@@ -50,6 +55,26 @@ public class PanelV4DraftCodecTest {
             assertEquals("Pixel OUT "+(lane+1),draft.getString("name"));
             assertTrue(draft.getBoolean("v4_editable"));
             assertArrayEquals(before,PanelV4DraftCodec.encode(lane,draft,snapshot(before,1)));
+        }
+    }
+    @Test public void savedCountsRequireDurableReadbackForThatOutput() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            byte[] wire=PanelV4LayoutProtocol.expectedFactoryMap(lane);
+            put16(wire,2,100);
+            PanelPreviewProtocol.LaneSnapshot proposed=snapshot(wire,2,true,true);
+            PanelPreviewProtocol.LaneSnapshot saved=snapshot(wire,2);
+            assertNull(PanelV4DraftCodec.savedLayoutAfterRead(proposed,null));
+            assertSame(saved,PanelV4DraftCodec.savedLayoutAfterRead(saved,null));
+            assertEquals(100,PanelV4DraftCodec.savedSelectorPixels(PanelV4DraftCodec.fromSnapshot(saved)));
+            put16(wire,2,0);
+            assertSame(saved,PanelV4DraftCodec.savedLayoutAfterRead(snapshot(wire,3,true,true),saved));
+            PanelPreviewProtocol.LaneSnapshot zero=snapshot(wire,3);
+            assertSame(zero,PanelV4DraftCodec.savedLayoutAfterRead(zero,saved));
+            assertEquals(0,PanelV4DraftCodec.savedSelectorPixels(PanelV4DraftCodec.fromSnapshot(zero)));
+            assertNull(PanelV4DraftCodec.savedLayoutAfterRead(snapshot(wire,3,false,false),saved));
+            assertNull(PanelV4DraftCodec.savedLayoutAfterRead(proposed,snapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(1-lane),2)));
+            assertNull(PanelV4DraftCodec.savedLayoutAfterRead(null,saved));
         }
     }
     @Test public void outputSelectorTracksOnlySavedPanelV4NotUnsavedDraftOrRmtBudget() throws Exception {
