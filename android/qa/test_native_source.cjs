@@ -880,7 +880,7 @@ for (const required of ['"Default", "Random Cycle", "Color 1", "Colors 1&2", "Co
 function previewCurrentGate(){return bleSource.includes('!BleFxPalettePolicy.isWireCandidate(effectId,paletteId)') && compose.includes('livePreview.stop()');}
 // Firmware has a narrow existing palette BLE byte. This must not be
 // generalized to WLED palette parity or new wire operations.
-assert(palettes.includes('BleFxPalettePolicy.isWireCandidate(effectId, paletteId)') && compose.includes('!NativePaletteEngine.coreSupports(effectId, paletteId)') && compose.includes('NativePaletteEngine.corePreviewPalette(') && previewCurrentGate(),
+assert(palettes.includes('BleFxPalettePolicy.isWireCandidate(effectId, paletteId)') && compose.includes('!NativePaletteEngine.coreSupports(effectId, paletteId)') && compose.includes('val paletteId = OfflinePreviewSettings.read(effectId)') && compose.includes('paletteId = paletteId, // Exact validated selection') && previewCurrentGate(),
        'Only the verified existing CORE palette subset may be previewed over BLE');
 const preview=fs.readFileSync(
   'android/app/src/main/java/com/opentail/android/LiveBlePreview.kt','utf8');
@@ -1141,9 +1141,9 @@ assert(manifest.includes('android.permission.RECORD_AUDIO') &&
         !controllerEditor.includes('if(liveArmed.value && slot < 2)') &&
         controllerEditor.includes('if(key in setOf("speed","intensity","brightness"))') &&
         controllerEditor.includes('previewCurrentEffect(id)') &&
-        compose.includes('tertiary = if (TertiaryFxCommand.supported(effectId)') &&
+        compose.includes('tertiary = if (ShowSelectionGate.thirdApplies(effectId,paletteId)') &&
         preview.includes('ble.showContinuousTertiaryFx(') &&
-        preview.includes('ble.canTertiaryFx()'),
+        preview.includes('ble.canTertiaryFxFor(frame.effectId,frame.paletteId)'),
         'Authenticated effect edits must not require an already-armed preview');
  assert(compose.includes('liveChainMask.intValue = mask\n                                offlinePreview.value = false') &&
         compose.includes('liveZoneMask.intValue = mask\n                            offlinePreview.value = false') &&

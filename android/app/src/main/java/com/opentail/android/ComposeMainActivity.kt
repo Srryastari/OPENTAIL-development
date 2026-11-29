@@ -336,7 +336,11 @@ class ComposeMainActivity : ComponentActivity() {
             return
         }
         queuedShowPlayEffect=null
-        val paletteId = prefs.getInt("paletteId", 0)
+        // The selected effect owns its palette; delayed global/editor state
+        // must not replace it. ID 0 is the renderer's effect-specific default.
+        val paletteId = OfflinePreviewSettings.read(effectId) { key,fallback ->
+            prefs.getInt(key,fallback)
+        }[5]
         // Preflight BEFORE arming or coalescing a BLE packet. Otherwise
         // changing the effect, speed or color could silently replay palette
         // zero while the screen still shows an unsupported selected palette.
@@ -371,9 +375,8 @@ class ComposeMainActivity : ComponentActivity() {
             brightness = prefs.getInt("brightness", 160),
             speed = prefs.getInt("speed", 128),
             intensity = prefs.getInt("intensity", 128),
-            paletteId = NativePaletteEngine.corePreviewPalette(effectId, paletteId),
-            tertiary = if (ShowSelectionGate.thirdApplies(effectId,
-                NativePaletteEngine.corePreviewPalette(effectId,paletteId)) &&
+            paletteId = paletteId, // Exact validated selection, never a substituted zero.
+            tertiary = if (ShowSelectionGate.thirdApplies(effectId,paletteId) &&
                 (prefs.contains("wled.${effectId}.color2") ||
                  prefs.contains("wled.${effectId}.accent")))
                 prefs.getInt("wled.${effectId}.color2",
