@@ -3,6 +3,22 @@
 #include <string.h>
 #include "panel_zone_protocol.h"
 
+static void idle_and_session_status_capacity(void){
+    uint8_t status[OT_PZ_TX_STATUS_V2_BYTES]={0};
+    ot_pz_output_t out={0};
+    /* Reconnected boot with a persisted lane and an empty session. */
+    out.active_pixels=100u;
+    assert(ot_pz_tx_write_status_capacity(status,true,&out,0u));
+    assert(status[10]==100u&&status[11]==0u);
+    /* A preview can temporarily change the lane capacity. */
+    assert(ot_pz_tx_write_status_capacity(status,false,&out,511u));
+    assert(status[10]==255u&&status[11]==1u);
+    out.active_pixels=0u;
+    assert(ot_pz_tx_write_status_capacity(status,true,&out,511u));
+    assert(status[10]==0u&&status[11]==0u);
+    assert(!ot_pz_tx_write_status_capacity(status,true,NULL,0u));
+}
+
 static void make_packet(uint8_t *p,unsigned count,uint32_t seq){
     memset(p,0,43u);
     p[0]=OT_PZ_TX_MAGIC;p[1]=OT_PZ_TX_OP_UPDATE;p[2]=0u;
@@ -232,6 +248,7 @@ int main(void){
            OT_PZ_TX_UPDATE_REJECT_OUT_OF_ORDER);
     assert(ot_pz_tx_update_admit(false,false,true,101u,11u,101u,12u)==
            OT_PZ_TX_UPDATE_REJECT_CONFLICT);
+    idle_and_session_status_capacity();
     control_packets();
     role_sentinel_semantics();
     migrated_wire_id_aliases();

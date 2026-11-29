@@ -1,6 +1,15 @@
 #include "panel_zone_protocol.h"
 #include <string.h>
 
+bool ot_pz_tx_write_status_capacity(uint8_t status[OT_PZ_TX_STATUS_V2_BYTES],
+    bool idle,const ot_pz_output_t *output,uint16_t session_capacity){
+    if(!status||(idle&&!output))return false;
+    const uint16_t pixels=idle?output->active_pixels:session_capacity;
+    status[10]=(uint8_t)pixels;
+    status[11]=(uint8_t)(pixels>>8);
+    return true;
+}
+
 static uint32_t tx_crc32(const uint8_t *data,size_t length){
     uint32_t crc=0xffffffffu;
     for(size_t i=0;i<length;i++){

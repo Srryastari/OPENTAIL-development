@@ -68,6 +68,11 @@ typedef enum {
     OT_PZ_TX_UPDATE_REJECT_STALE
 } ot_pz_tx_update_admission_t;
 
+/* Status bytes 10..11 describe the committed lane while idle and the
+ * negotiated session capacity for active or terminal preview reports. */
+bool ot_pz_tx_write_status_capacity(uint8_t status[OT_PZ_TX_STATUS_V2_BYTES],
+    bool idle,const ot_pz_output_t *output,uint16_t session_capacity);
+
 /* Control packets: BEGIN is 8 bytes, COMMIT 11, CANCEL/HEARTBEAT 7.
  * UPDATE is intentionally parsed separately on the no-response characteristic. */
 bool ot_pz_tx_parse_control(const uint8_t *packet,size_t length,

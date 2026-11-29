@@ -1082,8 +1082,6 @@ static int panel_preview_status_read(uint16_t conn,uint16_t handle,
     payload[7]=(uint8_t)(panel_preview_tx.session_id>>24);
     payload[8]=(uint8_t)panel_preview_tx.base_revision;
     payload[9]=(uint8_t)(panel_preview_tx.base_revision>>8);
-    payload[10]=(uint8_t)panel_preview_tx.pixel_capacity;
-    payload[11]=(uint8_t)(panel_preview_tx.pixel_capacity>>8);
     payload[12]=(uint8_t)OT_PZ_PREVIEW_LEASE_MS;
     payload[13]=(uint8_t)(OT_PZ_PREVIEW_LEASE_MS>>8);
     payload[14]=(uint8_t)panel_preview_tx.last_sequence;
@@ -1097,9 +1095,11 @@ static int panel_preview_status_read(uint16_t conn,uint16_t handle,
     uint16_t active=0u,staged=0u;
     bool pending=false,persistent=false;
     ot_pz_output_t output={0};
-    if(panel_preview_tx.lane<OT_PZ_OUTPUTS)
-        (void)ot_ble_panel_get(panel_preview_tx.lane,&output,&active,&staged,
-                               &pending,&persistent);
+    const bool map_read=panel_preview_tx.lane<OT_PZ_OUTPUTS&&
+        ot_ble_panel_get(panel_preview_tx.lane,&output,&active,&staged,&pending,&persistent);
+    if(!ot_pz_tx_write_status_capacity(payload,panel_preview_tx.status==OT_PZ_TX_IDLE,
+            map_read?&output:NULL,panel_preview_tx.pixel_capacity))
+        return BLE_ATT_ERR_UNLIKELY;
     const uint16_t rendered=panel_preview_tx.lane<OT_PZ_OUTPUTS?
         ot_ble_panel_render_revision(panel_preview_tx.lane):0u;
     payload[22]=(uint8_t)active;payload[23]=(uint8_t)(active>>8);
