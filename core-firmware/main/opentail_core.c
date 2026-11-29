@@ -4151,6 +4151,22 @@ void app_main(void) {
     om_journal_load();
     tm_journal_load();
     pz_load(); /* v4 split lane/map pair authoritative; v3 and v1/v2 are read-only migration inputs */
+    /* Before BLE initialization: distinguish NVS recovery from Android writes.
+     * A pending durable intent is not yet the active saved geometry. */
+    for(unsigned lane=0;lane<OT_PZ_OUTPUTS;lane++){
+        ESP_LOGI(TAG,"PZ_BOOT_SAVED lane=%u pixels=%u panels=%u zones=%u active_rev=%u staged_rev=%u pending=%u persistent=%u recovery_fault=%u txn=%08lx",
+            lane+1u,(unsigned)pz_outputs.outputs[lane].active_pixels,
+            (unsigned)pz_outputs.outputs[lane].panel_count,
+            (unsigned)pz_outputs.outputs[lane].zone_count,
+            (unsigned)pz_active_revision[lane],(unsigned)pz_revision[lane],
+            (unsigned)(pz_deferred.pending||__atomic_load_n(&pz_pair_commit_pending,__ATOMIC_ACQUIRE)),
+            (unsigned)pz_persistent,(unsigned)config_recovery_fault,
+            (unsigned long)__atomic_load_n(&pz_pair_transaction_id,__ATOMIC_ACQUIRE));
+        if(pz_deferred.pending)
+            ESP_LOGI(TAG,"PZ_BOOT_PENDING lane=%u candidate_pixels=%u staged_rev=%u",
+                lane+1u,(unsigned)pz_deferred.candidate.outputs[lane].active_pixels,
+                (unsigned)pz_revision[lane]);
+    }
     if(!ot_layout_valid(&layout)){ESP_LOGE(TAG,"Invalid LED layout");abort();}
     ot_st_init();
     const bool watchdog_ready=ot_sw_idf_configure();
