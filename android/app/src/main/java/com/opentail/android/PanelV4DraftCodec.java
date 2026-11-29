@@ -26,12 +26,41 @@ final class PanelV4DraftCodec {
     static int savedSelectorPixels(JSONObject confirmedOutput) {
         return confirmedOutput==null?0:Math.max(0,confirmedOutput.optInt("pixels",0));
     }
+    // Stable persisted geometry is independent of preview telemetry (including
+    // state ERROR or a live capacity different from the saved pixel count).
+    static boolean stableSaved(PanelPreviewProtocol.LaneSnapshot snapshot) {
+        return snapshot!=null&&!snapshot.pending&&snapshot.persistent&&
+            snapshot.activeRevision==snapshot.stagedRevision;
+    }
+
+    /** Read-only receipt for a possibly successful owner Save. Never replay it.
+     * The exact candidate bytes, same controller/lane, and expected revision
+     * must agree before a lost acknowledgement is reconciled. */
+    static final class SaveReceipt {
+        final String controller;
+        final int lane,expectedRevision;
+        final byte[] candidate;
+        SaveReceipt(String controller,int lane,PanelPreviewProtocol.LaneSnapshot base,byte[] candidate) {
+            if(controller==null||controller.isEmpty()||base==null||base.lane!=lane||
+               !stableSaved(base)||candidate==null||candidate.length!=PanelPreviewProtocol.MAP_BYTES||
+               (candidate[1]&255)!=lane)
+                throw new IllegalArgumentException("Invalid Save receipt");
+            this.controller=controller;this.lane=lane;
+            this.candidate=Arrays.copyOf(candidate,candidate.length);
+            expectedRevision=base.activeRevision+(Arrays.equals(base.wire,candidate)?0:1);
+        }
+        boolean matches(String controller,PanelPreviewProtocol.LaneSnapshot snapshot) {
+            return this.controller.equals(controller)&&stableSaved(snapshot)&&snapshot.lane==lane&&
+                snapshot.activeRevision==expectedRevision&&Arrays.equals(candidate,snapshot.wire);
+        }
+    }
+
     /** Keep the last saved layout during staging; another lane cannot supply it. */
     static PanelPreviewProtocol.LaneSnapshot savedLayoutAfterRead(
             PanelPreviewProtocol.LaneSnapshot read,PanelPreviewProtocol.LaneSnapshot previous) {
         if(read==null)return null;
-        if(!read.pending)return read.persistent?read:null;
-        if(previous==null||previous.lane!=read.lane||previous.pending||!previous.persistent)
+        if(!read.pending)return stableSaved(read)?read:null;
+        if(previous==null||previous.lane!=read.lane||!stableSaved(previous))
             return null;
         return previous;
     }
