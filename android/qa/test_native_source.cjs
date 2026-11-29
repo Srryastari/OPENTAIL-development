@@ -373,6 +373,8 @@ assert(hardware.includes('PanelV4DraftCodec.MAX_LEDS') &&
   'CORE output editor must validate universal drafts and synchronize zone totals');
 // A rejected GATT save is not an in-flight hardware commit. Readback, not
 // request admission, remains the only success evidence.
+const beforeWriteFailure=compose.split('private fun endQueuedSaveWithoutWrite(')[1]
+  ?.split('private fun queuedSaveTimedOut(')[0];
 assert(bleSource.includes('boolean savePanelV4(int lane,String json)') &&
        bleSource.includes('PanelPreviewProtocol.LaneSnapshot base=lastConfirmedPanelSnapshot(lane)') &&
        bleSource.includes('panelSaveBusy=true;panelSaveLane=lane;') &&
@@ -381,7 +383,11 @@ assert(bleSource.includes('boolean savePanelV4(int lane,String json)') &&
        hardware.includes('panelSaveQueuedLane=index') &&
        compose.includes('queuedSaveTimedOut(lane,"durable Save transport admission")') &&
        compose.includes('endQueuedSaveWithoutWrite(lane,') &&
-       compose.includes('Unsaved draft retained.'),
+       beforeWriteFailure?.includes('panelSaveQueuedDraft=null') &&
+       beforeWriteFailure.includes('savingOutput.intValue=-1') &&
+       beforeWriteFailure.includes('Your edits are still here.') &&
+       !beforeWriteFailure.includes('outputDrafts') &&
+       !beforeWriteFailure.includes('savePanelV4('),
   'Output Manager must not claim a rejected save is verifying hardware');
 for(const required of ['MAX_ZONES = 200', 'previewZoneOffsets(',
   'synchronized boolean editZone(', 'synchronized boolean moveZone(',
@@ -1667,7 +1673,11 @@ assert(queuedSave &&
 assert(queuedSave.indexOf('val idleMatches=') < queuedSave.indexOf('pumpPanelGeometry()') &&
   queuedSave.includes('ble.panelIdleSaveBlocker(lane)') &&
   queuedSave.includes('ble.refreshStalePanelPrerequisite(lane,false)') &&
-  queuedSave.includes('BEGIN not queued: "+ble.panelBeginBlocker(lane,panelGeometryMapping)') &&
+  queuedSave.includes('handlePendingBegin(lane,"BEGIN not queued")') &&
+  compose.includes('val blocker=ble.panelBeginBlocker(lane,panelGeometryMapping)') &&
+  compose.includes('val readLane=blocker.idleMismatchLane') &&
+  compose.includes('else if(panelBeginRereadLane>=0)') &&
+  bleSource.includes('return new BeginBlocker(mismatch.getMessage(),mismatch.lane)') &&
   queuedSave.includes('startPanelGeometryPreview(lane)') &&
   compose.includes('!(panelSaveQueuedLane==lane&&!panelGeometryBeginRequested[lane])') &&
   bleSource.includes('GeometryTransactionManager.idleSaveBlocker(lane,snapshot,status,') &&
@@ -1681,7 +1691,7 @@ assert(pump.indexOf('if(nextPacket!=null)') <
        pump.indexOf('if(panelSnapshotQueuedLane>=0)'),
   'Expected lane ACK must retain Panel selection until read; STOP still wins');
 // Fresh flags alone are not consistency proof. A forced reread must be
-// selected-lane, read-only, bounded and completed before durable admission.
+// read-only, bounded and directed at the mismatching lane before durable admission.
 const forcedIdleRead=bleSource.split('boolean requestIdleSaveReread(int lane) {')[1]
   ?.split('boolean idleSaveRereadPending')[0];
 assert(forcedIdleRead &&
@@ -1693,11 +1703,12 @@ assert(forcedIdleRead &&
   bleSource.includes('panelIdleRereadSnapshotReady&&') &&
   bleSource.includes('panelStatusExpectedLane==current.lane') &&
   bleSource.includes('finishIdleSaveReread(mismatch)') &&
-  queuedSave.includes('ble.requestIdleSaveReread(lane)') &&
+  queuedSave.includes('val readLane=if(panelBeginRereadLane>=0) panelBeginRereadLane else lane') &&
+  queuedSave.includes('ble.requestIdleSaveReread(readLane)') &&
   queuedSave.includes('recovery.markRereadQueued()') &&
   queuedSave.includes('IdleSaveRecovery.Action.WAIT -> return') &&
-  queuedSave.includes('metadata-only Save reread blocked: ') &&
-  queuedSave.includes('if(recovery!=null&&!idleMatches)') &&
+  queuedSave.includes('endQueuedSaveWithoutWrite(lane,"layout reread blocked: "+detail,layoutReadError(readLane))') &&
+  queuedSave.includes('if(recovery!=null&&panelBeginRereadLane<0&&!idleMatches)') &&
   queuedSave.indexOf('recovery.evaluate(')<queuedSave.indexOf('ble.savePanelV4(lane,requested)'),
   'Fresh but inconsistent idle telemetry must be reread once before any durable write; persistent mismatch fails closed');
 const p0StaleStatus=bleSource.split('private void panelStatusRead(')[1]
