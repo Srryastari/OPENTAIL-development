@@ -1100,6 +1100,11 @@ final class BleDiscovery {
         pumpQueue();
     }
 
+    // Receipts are controller-bound and never used to transmit configuration.
+    String authenticatedControllerIdentity() {
+        return canControl()?activeAddress:"";
+    }
+
     PanelPreviewProtocol.LaneSnapshot lastConfirmedPanelSnapshot(int lane) {
         if(lane<0||lane>1||!panelSnapshotFresh[lane])return null;
         return panelConfirmedSnapshots[lane];
@@ -3206,6 +3211,11 @@ final class BleDiscovery {
                 new PanelPreviewProtocol.LaneSnapshot(panelSnapshotHeader,panelSnapshotWire);
             panelConfirmedSnapshots[panelSnapshotLane]=snapshot;
             panelSnapshotFresh[panelSnapshotLane]=true;
+            Log.i("OpenTailPanelSave","saved snapshot lane="+snapshot.lane+
+                " pixels="+PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels+
+                " activeRev="+snapshot.activeRevision+" stagedRev="+snapshot.stagedRevision+
+                " persistent="+snapshot.persistent+" pending="+snapshot.pending+
+                " crc16="+snapshot.crc16);
             if(panelIdleRereadLane==panelSnapshotLane)panelIdleRereadSnapshotReady=true;
             boolean retrySaveReadback=false;
             if(panelSaveBusy&&(panelSavePhase==4||panelSavePhase==7)&&panelSaveLane==snapshot.lane) {
@@ -3214,11 +3224,12 @@ final class BleDiscovery {
                 // active image, not an ATT write ACK or staged NVS contents.
                 boolean unchanged=panelSavePhase==4&&
                     Arrays.equals(panelSaveBaseWire,panelSaveWire);
-                boolean revisionMatches=snapshot.activeRevision!=panelSaveRevision||
-                    (unchanged&&snapshot.activeRevision==panelSaveRevision)||
-                    panelSavePhase==7;
+                boolean revisionMatches=panelSavePhase==7?
+                    (snapshot.activeRevision==panelSaveRevision||
+                     snapshot.activeRevision==panelSaveRevision+1):
+                    snapshot.activeRevision==panelSaveRevision+(unchanged?0:1);
                 boolean durable=Arrays.equals(panelSaveWire,snapshot.wire)&&
-                    revisionMatches&&!snapshot.pending&&snapshot.persistent;
+                    revisionMatches&&PanelV4DraftCodec.stableSaved(snapshot);
                 if(durable) {
                     Log.i("OpenTailPanelSave","authoritative readback matched full Panel v4 wire lane="+
                         snapshot.lane+" revision="+snapshot.activeRevision);
