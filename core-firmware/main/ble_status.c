@@ -431,6 +431,9 @@ static void cfg_reset(void){
     memset(cfg_received,0,sizeof(cfg_received));cfg_ack(0x7f,0,5);
 }
 static void panel_session_reset(void){
+    /* Retire only volatile geometry on auth loss/disconnect. CORE preserves
+     * an already accepted COMMITTING Save; never discard a durable intent. */
+    ot_ble_panel_preview_cancel();
     panel_caps_seen=false;panel_response_len=0;
     panel_read_index=255;panel_upload_index=255;
     panel_upload_crc=0;panel_upload_revision=0;
@@ -557,6 +560,24 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
             }
             panel_read_index=lane;
             const uint16_t crc=ot_cfg_crc16(panel_snapshot,OT_PZ_MAX_WIRE_BYTES);
+            /* Diagnostic distinguishes immutable saved image from live capacity.
+             * No writes or promotion are performed by this read. */
+            ESP_LOGI(TAG,"PZ_SAVED_READ lane=%u pixels=%u active_rev=%u staged_rev=%u pending=%u persistent=%u crc=%04x tx_state=%u tx_active=%u tx_committing=%u tx_error=%u live_capacity=%u",
+                (unsigned)(lane+1u),(unsigned)output.active_pixels,
+                (unsigned)active_rev,(unsigned)staged_rev,(unsigned)pending,
+                (unsigned)persistent,(unsigned)crc,(unsigned)panel_preview_tx.status,
+                (unsigned)panel_preview_tx.active,(unsigned)panel_preview_tx.committing,
+                (unsigned)panel_preview_tx.last_error,(unsigned)panel_preview_tx.pixel_capacity);
+            /* A rejected command can leave ERROR with no live session.
+             * Explicit snapshot selection re-establishes a clean idle baseline
+             * only after a stable saved map; never clear an active/locked fault. */
+            if(!pending&&persistent&&active_rev==staged_rev&&
+               !panel_preview_tx.active&&!panel_preview_tx.committing&&
+               panel_preview_tx.status==OT_PZ_TX_ERROR&&
+               !panel_preview_tx.sequence_sync_fault&&!panel_preview_tx.sequence_sync_warning){
+                memset(&panel_preview_tx,0,sizeof(panel_preview_tx));
+                panel_preview_tx.lane=lane;
+            }
             panel_response[0]=OT_PZ_WIRE_VERSION;panel_response[1]=0x81u;
             panel_response[2]=lane;panel_response[3]=0u;
             panel_response[4]=(uint8_t)OT_PZ_MAX_WIRE_BYTES;
@@ -1100,7 +1121,10 @@ static int panel_preview_status_read(uint16_t conn,uint16_t handle,
     ot_pz_output_t output={0};
     const bool map_read=panel_preview_tx.lane<OT_PZ_OUTPUTS&&
         ot_ble_panel_get(panel_preview_tx.lane,&output,&active,&staged,&pending,&persistent);
-    if(!ot_pz_tx_write_status_capacity(payload,panel_preview_tx.status==OT_PZ_TX_IDLE,
+    /* ERROR/retired states may have stale or zero session capacity. Report
+     * the actual saved count whenever no live session owns the geometry. */
+    if(!ot_pz_tx_write_status_capacity(payload,
+            !panel_preview_tx.active&&!panel_preview_tx.committing,
             map_read?&output:NULL,panel_preview_tx.pixel_capacity))
         return BLE_ATT_ERR_UNLIKELY;
     const uint16_t rendered=panel_preview_tx.lane<OT_PZ_OUTPUTS?
