@@ -121,6 +121,66 @@ public class GeometryTransactionManagerTest {
         }
     }
 
+    @Test public void freshButDisagreeingIdleRecordsRecoverOnlyAfterMatchingReread() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            PanelPreviewProtocol.LaneSnapshot empty=fullSnapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(lane),2);
+            JSONObject populated=PanelV4DraftCodec.fromSnapshot(empty).put("pixels",39);
+            populated.getJSONArray("zones").put(new JSONObject()
+                .put("name","Original").put("pixels",39).put("role","unassigned"));
+            byte[] wire=PanelV4DraftCodec.encode(lane,populated,empty);
+            PanelPreviewProtocol.LaneSnapshot snapshot=fullSnapshot(wire,3);
+            GeometryTransactionManager manager=new GeometryTransactionManager(
+                new GeometryTransactionManager.Snapshot(lane,3,wire));
+            PanelPreviewProtocol.Status wrong=PanelPreviewProtocol.Status.parse(idleStatusBytes(lane,3,0));
+            String mismatch=GeometryTransactionManager.idleSaveBlocker(lane,snapshot,wrong,true,manager);
+            assertTrue(mismatch.contains("pixelCapacity: status=0 snapshot.activePixels=39"));
+            GeometryTransactionManager.IdleSaveRecovery recovery=
+                new GeometryTransactionManager.IdleSaveRecovery(100,mismatch);
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.REQUEST_REREAD,
+                recovery.evaluate(101,mismatch,false));
+            recovery.markRereadQueued();
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.WAIT,
+                recovery.evaluate(102,null,true)); // even matching old data cannot admit Save
+            PanelPreviewProtocol.Status agreed=PanelPreviewProtocol.Status.parse(idleStatusBytes(lane,3,39));
+            String resolved=GeometryTransactionManager.idleSaveBlocker(lane,snapshot,agreed,true,manager);
+            assertNull(resolved);
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.READY,
+                recovery.evaluate(103,resolved,false));
+            assertEquals(GeometryTransactionManager.State.READY,manager.state());
+        }
+    }
+
+    @Test public void persistentFreshIdleMismatchFailsImmediatelyAfterOneReread() {
+        for(int lane=0;lane<2;lane++) {
+            PanelPreviewProtocol.LaneSnapshot snapshot=fullSnapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(lane),3);
+            GeometryTransactionManager manager=new GeometryTransactionManager(
+                new GeometryTransactionManager.Snapshot(lane,3,snapshot.wire));
+            byte[] mismatched=idleStatusBytes(lane,4,0);
+            put16(mismatched,26,2);
+            String blocker=GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(mismatched),true,manager);
+            assertTrue(blocker.contains("activeRevision: status=4 snapshot=3"));
+            assertTrue(blocker.contains("stagedRevision: status=4 snapshot=3"));
+            assertTrue(blocker.contains("renderRevision=2 status.activeRevision=4"));
+            GeometryTransactionManager.IdleSaveRecovery recovery=
+                new GeometryTransactionManager.IdleSaveRecovery(100,blocker);
+            recovery.markRereadQueued();
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.BLOCK,
+                recovery.evaluate(101,blocker,false));
+            assertEquals(blocker,recovery.failure(blocker));
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.BLOCK,
+                recovery.evaluate(100+GeometryTransactionManager.IdleSaveRecovery.LIMIT_MS,
+                    null,true));
+            assertEquals(blocker,recovery.failure(null));
+            GeometryTransactionManager.IdleSaveRecovery notQueued=
+                new GeometryTransactionManager.IdleSaveRecovery(100,blocker);
+            assertEquals(GeometryTransactionManager.IdleSaveRecovery.Action.BLOCK,
+                notQueued.evaluate(100+GeometryTransactionManager.IdleSaveRecovery.LIMIT_MS,blocker,false));
+        }
+    }
+
     @Test public void acknowledgedLiveAndAtomicSaveUseIdenticalFullPhysicalGeometry() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] factory=PanelV4LayoutProtocol.expectedFactoryMap(lane);
