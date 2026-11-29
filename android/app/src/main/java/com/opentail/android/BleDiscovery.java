@@ -654,6 +654,34 @@ final class BleDiscovery {
             panelStatusFresh[lane],manager);
     }
 
+    // Read-only repair of a fresh-but-disagreeing idle pair. A ticket stays
+    // pending through both the selected lane snapshot and its status ACK.
+    private volatile int panelIdleRereadLane=-1;
+    private volatile boolean panelIdleRereadSnapshotReady=false;
+    private volatile String panelIdleRereadError=null;
+    boolean requestIdleSaveReread(int lane) {
+        if(lane<0||lane>1||!canReadPanelPreview()||panelSaveBusy||
+           panelIdleRereadLane>=0||panelSnapshotBusy||panelSnapshotQueuedLane>=0||
+           panelReadPending||panelReadQueued!=0||panelControlQueueBlocker()!=null||
+           panelReconciliationPending)return false;
+        GeometryTransactionManager manager=panelGeometryManagers[lane];
+        if(manager!=null&&(manager.syncUncertain()||
+           manager.state()!=GeometryTransactionManager.State.READY))return false;
+        panelIdleRereadLane=lane;panelIdleRereadSnapshotReady=false;panelIdleRereadError=null;
+        Log.i("OpenTailPanelSave","forced idle snapshot/status reread lane="+lane);
+        if(readPanelLaneSnapshot(lane))return true;
+        finishIdleSaveReread("snapshot request not admitted");
+        return false;
+    }
+    boolean idleSaveRereadPending(int lane){return panelIdleRereadLane==lane;}
+    String idleSaveRereadError(){return panelIdleRereadError;}
+    private void finishIdleSaveReread(String error) {
+        if(panelIdleRereadLane<0)return;
+        Log.i("OpenTailPanelSave","idle reread lane="+panelIdleRereadLane+
+            (error==null?" pair received":" failed: "+error));
+        panelIdleRereadError=error;panelIdleRereadLane=-1;panelIdleRereadSnapshotReady=false;
+    }
+
     private String panelControlQueueBlocker() {
         if(panelControlQueued)return "panelControlQueued (O"+(panelControlLane+1)+")";
         if(panelControlWritePending)return "panelControlWritePending (O"+(panelControlLane+1)+")";
@@ -1086,6 +1114,7 @@ final class BleDiscovery {
         // Reconnect requires fresh controller identity and fresh per-lane
         // telemetry; never compare an O2 sequence against an old O1 lease.
         for(int lane=0;lane<2;lane++)panelWatchdogs[lane]=new TelemetrySequenceWatchdog();
+        finishIdleSaveReread("BLE disconnected");
         panelCapabilities=null;panelLastStatus=null;
         panelStatuses[0]=null;panelStatuses[1]=null;
         panelStatusFresh[0]=false;panelStatusFresh[1]=false;
@@ -2587,6 +2616,8 @@ final class BleDiscovery {
             int lane=panelStatusExpectedLane>=0?panelStatusExpectedLane:
                 (panelLastStatus!=null?panelLastStatus.lane:0);
             panelStatusFresh[lane]=false;
+            if(panelIdleRereadLane==lane&&panelIdleRereadSnapshotReady)
+                finishIdleSaveReread("status ATT result="+status);
             panelStatusExpectedLane=-1;
             TelemetrySequenceWatchdog.Decision malformed=panelWatchdogs[lane].markMalformedTelemetry(
                 "CORE Panel status read failed; transaction synchronization is uncertain");
@@ -2602,6 +2633,8 @@ final class BleDiscovery {
             int lane=panelStatusExpectedLane>=0?panelStatusExpectedLane:
                 (panelLastStatus!=null?panelLastStatus.lane:0);
             panelStatusFresh[lane]=false;
+            if(panelIdleRereadLane==lane&&panelIdleRereadSnapshotReady)
+                finishIdleSaveReread("invalid status: "+ex.getMessage());
             panelStatusExpectedLane=-1;
             TelemetrySequenceWatchdog.Decision malformed=panelWatchdogs[lane].markMalformedTelemetry(
                 "Invalid or truncated 61-byte CORE Panel status; authoritative reconciliation required");
@@ -2614,6 +2647,8 @@ final class BleDiscovery {
         if(panelStatusExpectedLane>=0&&current.lane!=panelStatusExpectedLane) {
             int expectedLane=panelStatusExpectedLane;
             panelStatusFresh[expectedLane]=false;
+            if(panelIdleRereadLane==expectedLane&&panelIdleRereadSnapshotReady)
+                finishIdleSaveReread("status.lane="+current.lane+" expected="+expectedLane);
             panelStatusExpectedLane=-1;
             Log.i("OpenTailPanelSave","stale status: requested lane="+expectedLane+
                 " observed lane="+current.lane+"; never ACK another output");
@@ -2621,6 +2656,8 @@ final class BleDiscovery {
             panelRetryStatusRead(owner,expectedLane);
             pumpQueue();return;
         }
+        final boolean idleRereadPair=panelIdleRereadSnapshotReady&&
+            panelIdleRereadLane==current.lane&&panelStatusExpectedLane==current.lane;
         panelStatusExpectedLane=-1;
         panelStatusReadRetries=0;panelStatusRetryLease++;
         panelLastStatus=current;
@@ -2650,6 +2687,18 @@ final class BleDiscovery {
         }
         TelemetrySequenceWatchdog.Decision decision=panelWatchdog.observe(current);
         if(manager!=null&&decision.warning)manager.markSynchronizationUncertain(decision.message);
+        if(idleRereadPair) {
+            PanelPreviewProtocol.LaneSnapshot verified=lastConfirmedPanelSnapshot(current.lane);
+            String mismatch=GeometryTransactionManager.idleRecordBlocker(current.lane,verified,current,true);
+            // Rebase only a READY manager with no outstanding live transaction,
+            // and only after the reread proves a stable persistent idle image.
+            if(mismatch==null&&manager!=null&&!manager.syncUncertain()&&
+               manager.state()==GeometryTransactionManager.State.READY&&manager.sessionId()==0) {
+                manager.reconcile(current,new GeometryTransactionManager.Snapshot(
+                    verified.lane,verified.activeRevision,verified.wire));
+            }
+            finishIdleSaveReread(mismatch);
+        }
         panelNotify(current,decision);
 
         if(manager!=null&&(!panelReconciliationPending||
@@ -3061,6 +3110,7 @@ final class BleDiscovery {
                 new PanelPreviewProtocol.LaneSnapshot(panelSnapshotHeader,panelSnapshotWire);
             panelConfirmedSnapshots[panelSnapshotLane]=snapshot;
             panelSnapshotFresh[panelSnapshotLane]=true;
+            if(panelIdleRereadLane==panelSnapshotLane)panelIdleRereadSnapshotReady=true;
             boolean retrySaveReadback=false;
             if(panelSaveBusy&&(panelSavePhase==4||panelSavePhase==7)&&panelSaveLane==snapshot.lane) {
                 // No-op saves retain the revision. A changed durable map must
@@ -3141,6 +3191,7 @@ final class BleDiscovery {
     private void panelSnapshotFail(String message) {
         panelSnapshotBusy=false;panelSnapshotWaitingWrite=false;panelSnapshotWaitingRead=false;
         panelSnapshotAbortForStop=false;
+        if(panelIdleRereadLane==panelSnapshotLane)finishIdleSaveReread(message);
         if(panelSnapshotLane>=0&&panelSnapshotLane<2) {
             panelSnapshotFresh[panelSnapshotLane]=false;
             panelStatusFresh[panelSnapshotLane]=false;
