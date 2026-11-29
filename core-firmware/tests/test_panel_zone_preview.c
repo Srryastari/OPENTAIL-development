@@ -303,11 +303,13 @@ static void empty_lane_show_pacing(void){
     assert(committed.outputs[1].active_pixels==0u);
     const uint16_t a=ot_pz_render_extent(committed.outputs[0].active_pixels,false,false);
     const uint16_t b=ot_pz_render_extent(committed.outputs[1].active_pixels,false,false);
-    assert(a==100u&&b==1u);
+    assert(a==100u&&b==0u);
     /* Both directions, both empty, and configured gaps use actual count. */
-    assert(ot_pz_render_extent(0u,false,false)==1u);
+    assert(ot_pz_render_extent(0u,false,0u)==0u);
     assert(ot_pz_render_extent(100u,true,true)==100u);
-    assert(ot_pz_render_extent(0u,false,true)==OT_PZ_MAX_PIXELS);
+    assert(ot_pz_render_extent(0u,false,1u)==1u);
+    assert(ot_pz_render_extent(0u,false,43u)==43u);
+    assert(ot_pz_render_extent(0u,false,OT_PZ_MAX_PIXELS)==OT_PZ_MAX_PIXELS);
     assert(ot_pz_render_extent(0u,true,false)==OT_PZ_MAX_PIXELS);
     const ot_rgb_t idle=ot_pz_fallback_color(1u,0u,255u);
     const ot_rgb_t opposite=ot_pz_fallback_color(1u,OT_SIG_LEFT,255u);
@@ -326,9 +328,38 @@ static void empty_lane_show_pacing(void){
     ot_fps_pacer_observe(&p,after_wire,a);
     assert(before_fps==14u&&p.target_fps==120u);
     assert(before_period==71428u&&ot_fps_pacer_period_us(&p)==8333u);
-    printf("PASS empty-lane Show: old render 100/2048 wire minimum %u us pacer %u fps/%u us; new 100/1 wire minimum %u us pacer %u fps/%u us (modeled, not hardware)\\n",
+    printf("PASS empty-lane Show: old render 100/2048 wire minimum %u us pacer %u fps/%u us; new 100/0 wire minimum %u us pacer %u fps/%u us (modeled, not hardware)\\n",
         (unsigned)before_wire,(unsigned)before_fps,(unsigned)before_period,
         (unsigned)after_wire,(unsigned)p.target_fps,(unsigned)ot_fps_pacer_period_us(&p));
+}
+static void randomized_zero_counts(void){
+    ot_pz_controller_t saved;ot_pz_defaults(&saved);
+    assert(ot_pz_valid(&saved));
+    const uint16_t matrix[][2]={{0,0},{1,0},{17,43},{100,0},{522,101},{623,623},{0,397},{OT_PZ_MAX_PIXELS,0},{0,OT_PZ_MAX_PIXELS},{OT_PZ_MAX_PIXELS,OT_PZ_MAX_PIXELS}};
+    uint32_t rng=0x127u;
+    for(unsigned k=0;k<522u;k++){
+        uint16_t count[2];
+        for(unsigned lane=0;lane<2;lane++){
+            rng=rng*1664525u+1013904223u;
+            count[lane]=k<10u?matrix[k][lane]:(uint16_t)(rng%(OT_PZ_MAX_PIXELS+1u));
+        }
+        ot_pz_preview_t preview[2]={0};
+        for(unsigned lane=0;lane<2;lane++){
+            ot_pz_output_t candidate=saved.outputs[lane];
+            candidate.active_pixels=count[lane];
+            assert(ot_pz_preview_begin(&preview[lane],&saved,lane,7,7,false,100));
+            assert(ot_pz_preview_update(&preview[lane],lane,&candidate,7,7,false,101));
+            assert(preview[lane].candidate.outputs[lane].active_pixels==count[lane]);
+            assert(preview[lane].candidate.outputs[1u-lane].active_pixels==saved.outputs[1u-lane].active_pixels);
+            assert(ot_pz_render_extent(count[lane],false,0u)==count[lane]);
+            assert(ot_pz_render_extent(count[lane],false,43u)==(count[lane]?count[lane]:43u));
+        }
+        saved.outputs[0]=preview[0].candidate.outputs[0];
+        saved.outputs[1]=preview[1].candidate.outputs[1];
+        assert(ot_pz_valid(&saved));
+        assert(saved.outputs[0].active_pixels==count[0]&&saved.outputs[1].active_pixels==count[1]);
+    }
+    puts("PASS strict zero: 522 independent count pairs, live candidate isolation, exact extent and bounded probe");
 }
 static void activation_quiet_window(void){
     for(unsigned mask=0;mask<256u;mask++){
@@ -343,7 +374,7 @@ static void activation_quiet_window(void){
     assert(!ot_pz_activation_inputs_quiet(0u,0u,4u,4u,100u,99u));
 }
 int main(void){
-    preview_lifecycle();save_at_preview_deadline();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();empty_lane_show_pacing();activation_quiet_window();
+    preview_lifecycle();save_at_preview_deadline();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();empty_lane_show_pacing();randomized_zero_counts();activation_quiet_window();
     printf("Issue126 static object sizes: controller=%zu preview=%zu max_pixels_per_lane=%u wire_bytes=%u\\n",
            sizeof(ot_pz_controller_t),sizeof(ot_pz_preview_t),
            (unsigned)OT_PZ_MAX_PIXELS,(unsigned)OT_PZ_MAX_WIRE_BYTES);

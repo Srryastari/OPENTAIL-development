@@ -80,6 +80,7 @@ typedef struct {int loop_count;} rmt_transmit_config_t;
 static rmt_bytes_encoder_config_t encoded_bits;
 static rmt_symbol_word_t encoded_reset;
 static const void *submitted;static size_t submitted_bytes;static int wait_error;
+static unsigned tx_count[2];static size_t tx_bytes[2];static bool tx_black[2];
 static size_t fake_bytes(rmt_encoder_t *e,rmt_channel_handle_t ch,const void *p,size_t n,rmt_encode_state_t *s){(void)e;(void)ch;(void)p;*s=RMT_ENCODING_COMPLETE;return n*8;}
 static size_t fake_copy(rmt_encoder_t *e,rmt_channel_handle_t ch,const void *p,size_t n,rmt_encode_state_t *s){(void)e;(void)ch;assert(n==sizeof(encoded_reset));memcpy(&encoded_reset,p,n);*s=RMT_ENCODING_COMPLETE;return 1;}
 static int fake_reset(rmt_encoder_t *e){(void)e;return 0;}
@@ -91,7 +92,7 @@ static int rmt_new_tx_channel(const rmt_tx_channel_config_t *c,rmt_channel_handl
 static int rmt_del_channel(rmt_channel_handle_t ch){free(ch);return 0;}
 static int rmt_enable(rmt_channel_handle_t ch){assert(ch);return 0;}
 static int rmt_disable(rmt_channel_handle_t ch){assert(ch);return 0;}
-static int rmt_transmit(rmt_channel_handle_t ch,rmt_encoder_handle_t e,const void *p,size_t n,const rmt_transmit_config_t *c){(void)c;assert(ch);submitted=p;submitted_bytes=n;rmt_encode_state_t s=0;assert(e->encode(e,ch,p,n,&s)==n*8+1);assert(s==RMT_ENCODING_COMPLETE);return 0;}
+static int rmt_transmit(rmt_channel_handle_t ch,rmt_encoder_handle_t e,const void *p,size_t n,const rmt_transmit_config_t *c){(void)c;assert(ch);submitted=p;submitted_bytes=n;unsigned lane=ch->gpio==16?0u:1u;tx_count[lane]++;tx_bytes[lane]=n;tx_black[lane]=true;for(size_t i=0;i<n;i++)if(((const uint8_t*)p)[i])tx_black[lane]=false;rmt_encode_state_t s=0;assert(e->encode(e,ch,p,n,&s)==n*8+1);assert(s==RMT_ENCODING_COMPLETE);return 0;}
 static int rmt_tx_wait_all_done(rmt_channel_handle_t ch,int timeout){assert(ch&&timeout==-1);return wait_error;}
 static int rmt_tx_switch_gpio(rmt_channel_handle_t ch,int gpio,bool invert){(void)invert;ch->gpio=gpio;return 0;}
 '''
@@ -124,6 +125,54 @@ static void allocation_failure_test(void){
  led_strip_rmt_config_t rmt=core_rmt(0);fail_internal=true;
  assert(led_strip_new_rmt_device(&cfg,&rmt,&handle)==ESP_ERR_NO_MEM&&handle==NULL);
  fail_internal=false;
+}
+"""
+# Exercise the actual production lifecycle, not a manually synthesized idle pixel.
+source+=r"""
+#include "board_config.h"
+#ifndef ESP_LOGI
+#define ESP_LOGI(...) ((void)0)
+#endif
+#define led_strip_clear(h) ((h)->clear(h))
+#define led_strip_del(h) ((h)->del(h))
+typedef struct {uint32_t sig_out;} gpio_io_config_t;
+static int gpio_get_io_config(int pin,gpio_io_config_t *cfg){cfg->sig_out=(uint32_t)pin;return ESP_OK;}
+static void ot_st_set_fault(const char *s){(void)s;}
+static led_strip_handle_t strip[OT_CHAIN_COUNT]={0};
+static uint16_t strip_capacity[OT_CHAIN_COUNT]={0};
+static uint32_t strip_gpio_signal[OT_CHAIN_COUNT]={0};
+static bool strip_probe_route_pending[OT_CHAIN_COUNT]={0};
+"""
+source+='\nstatic bool strip_configure_channel('+init+'\n'
+source+=r"""
+static void strict_zero_driver_test(void){
+ const unsigned matrix[][2]={{0,0},{1,0},{17,43},{100,0},{522,101},{623,623},{0,397},{2048,0},{0,2048},{2048,2048},{0,0}};
+ uint32_t rng=127u;
+ for(unsigned k=0;k<75u;k++){
+  for(unsigned ch=0;ch<2;ch++){
+   rng=rng*1664525u+1013904223u;
+   const unsigned n=k<11u?matrix[k][ch]:rng%2049u;
+   const unsigned previous=strip_capacity[ch],before=tx_count[ch],other=tx_count[1u-ch];
+   const led_strip_handle_t other_handle=strip[1u-ch];
+   assert(strip_configure_channel(ch,n));
+   assert(strip_capacity[ch]==n&&((strip[ch]!=NULL)==(n!=0u)));
+   assert(tx_count[1u-ch]==other&&strip[1u-ch]==other_handle);
+   assert(tx_count[ch]-before==(previous==n?0u:(previous?1u:0u)+(n?1u:0u)));
+   if(previous&&n==0){assert(tx_bytes[ch]==previous*3u&&tx_black[ch]);}
+   if(n){
+    assert(strip[ch]->set_pixel(strip[ch],n-1u,255,0,0)==0);
+    assert(strip[ch]->refresh_async(strip[ch])==0);
+    assert(tx_bytes[ch]==n*3u&&!tx_black[ch]);
+    assert(strip[ch]->refresh_async_done(strip[ch])==0);
+   }else{
+    const unsigned idle=tx_count[ch];
+    assert(strip_configure_channel(ch,0u)&&!strip[ch]);
+    assert(tx_count[ch]==idle); /* no allocation, clear, or periodic transfer */
+   }
+  }
+ }
+ for(unsigned ch=0;ch<2;ch++)assert(strip_configure_channel(ch,0u));
+ puts("PASS production RMT resize: 75 independent count pairs, exact bytes, clear-on-retire, no zero-lane transfers");
 }
 """
 source+=r'''
@@ -172,25 +221,13 @@ int main(void){
   assert(handles[ch]->refresh_async_done(handles[ch])==0);
   assert(handles[ch]->del(handles[ch])==0);
  }
- /* Exact pinned-driver byte lengths for 100 configured / zero logical lane.
-  * One black sentinel is actual RMT completion, not a fake STOP/watchdog ACK. */
- for(unsigned ch=0;ch<2;ch++){
-  const unsigned pixels=ch==0?100u:1u;
-  led_strip_config_t cfg=core_cfg(ch,pixels);led_strip_rmt_config_t rmt=core_rmt(ch);
-  assert(led_strip_new_rmt_device(&cfg,&rmt,&handles[ch])==0);
-  assert(handles[ch]->clear(handles[ch])==0);
-  assert(handles[ch]->refresh_async(handles[ch])==0);
-  assert(submitted_bytes==(ch==0?300u:3u));
-  assert(handles[ch]->refresh_async_done(handles[ch])==0);
-  assert(handles[ch]->del(handles[ch])==0);
- }
- puts("PASS actual RMT transmit lengths 100/1 pixels = 300/3 bytes; old full buffer cleared before resize");
+ strict_zero_driver_test();
  puts("PASS actual led_strip 3.1.1: bit0=3/9 bit1=9/3 reset=1600+1600 low; separate 6144-byte buffers, exact transmit pointer/length, nonzero white, busy/error paths and resize; GPIO16 non-DMA/64 + GPIO17 non-DMA/64 at 10MHz (host only)");
 }
 '''
 if shim.exists():
     source=source.replace('int main(void){','int main(void){allocation_failure_test();')
-    source=source.replace(' puts("PASS actual', ' assert(internal_allocations==13); puts("PASS internal-SRAM-only allocations and no-memory failure");\n puts("PASS actual')
+    source=source.replace(' strict_zero_driver_test();', ' assert(internal_allocations==9); puts("PASS internal-SRAM-only allocations and no-memory failure");\n strict_zero_driver_test();')
 with tempfile.TemporaryDirectory(prefix='ot-ws2815-') as d:
     c=Path(d)/'driver.c';exe=Path(d)/'driver';c.write_text(source)
     subprocess.run(['cc','-std=gnu11','-Wall','-Wextra','-Wno-unused-variable','-I',str(root/'main'),str(c),str(root/'main/output_manager.c'),str(root/'main/core_logic.c'),str(root/'main/arbitration_logic.c'),'-o',str(exe)],check=True)

@@ -1709,9 +1709,13 @@ bool ot_ble_pixel_probe(const uint8_t *packet,size_t size,
     uint16_t lengths[OT_PZ_OUTPUTS];bool accepted=false;
     const uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000LL);
     portENTER_CRITICAL(&state_lock);
-    for(unsigned lane=0;lane<OT_PZ_OUTPUTS;lane++)
-        lengths[lane]=pz_outputs.outputs[lane].active_pixels?
-            pz_outputs.outputs[lane].active_pixels:OT_PZ_MAX_PIXELS;
+    for(unsigned lane=0;lane<OT_PZ_OUTPUTS;lane++){
+        const uint16_t live=pz_preview[lane].active?
+            pz_preview[lane].candidate.outputs[lane].active_pixels:
+            pz_outputs.outputs[lane].active_pixels;
+        /* Validation bound only, never a wire length or configured count. */
+        lengths[lane]=live?live:OT_PZ_MAX_PIXELS;
+    }
     const bool ready=native_outputs_ready&&!config_recovery_fault&&
                      !ot_sw_idf_decorative_inhibited();
     if(ready)
@@ -3100,8 +3104,8 @@ static bool turn_edge_queue_update(unsigned slot,ot_signal_debouncer_t *state,
  * memory safety budget. Resizing is render-task-owned; old pixels are cleared
  * before releasing the old bus so a shorter replacement cannot leave ghosts. */
 static bool strip_configure_channel(unsigned ch,unsigned pixels){
-    if(ch>=OT_CHAIN_COUNT||pixels<1u||pixels>OT_CHAIN_PIXELS)return false;
-    if(strip[ch]&&strip_capacity[ch]==pixels)return true;
+    if(ch>=OT_CHAIN_COUNT||pixels>OT_CHAIN_PIXELS)return false;
+    if(strip_capacity[ch]==pixels&&(pixels==0u?strip[ch]==NULL:strip[ch]!=NULL))return true;
     if(strip[ch]){
         /* Never replace a running output unless its old pixels were
          * successfully cleared. A failed clear must not be ignored. */
@@ -3115,8 +3119,12 @@ static bool strip_configure_channel(unsigned ch,unsigned pixels){
             ESP_LOGE(TAG,"RMT output %u teardown failed: %s",ch,esp_err_to_name(e));
             ot_st_set_fault("external pixel RMT teardown failed");return false;
         }
+        ESP_LOGI(TAG,"RMT_CLEAR_RETIRED lane=%u pixels=%u bytes=%u",
+            ch+1u,(unsigned)strip_capacity[ch],(unsigned)strip_capacity[ch]*3u);
         strip[ch]=NULL;strip_capacity[ch]=0;
+        strip_probe_route_pending[ch]=false;
     }
+    if(pixels==0u)return true; /* No dummy pixel or driver on a retired lane. */
     const led_strip_config_t cfg={
         .strip_gpio_num=out_pin[ch],.max_leds=pixels,
         .led_model=LED_MODEL_CUSTOM,
@@ -3153,10 +3161,7 @@ static bool strip_configure_channel(unsigned ch,unsigned pixels){
 }
 static bool strip_init(void){
     for(unsigned ch=0;ch<OT_CHAIN_COUNT;ch++){
-        /* Fresh/unconfigured output uses the bounded raw-array fallback extent.
-         * This is a runtime buffer budget, never a persisted strip-length claim. */
-        const unsigned pixels=pz_outputs.outputs[ch].active_pixels?
-            pz_outputs.outputs[ch].active_pixels:OT_PZ_MAX_PIXELS;
+        const unsigned pixels=pz_outputs.outputs[ch].active_pixels;
         if(!strip_configure_channel(ch,pixels))return false;
     }
     return true;
@@ -3571,6 +3576,8 @@ static void led_task(void *p) {
             (void)ot_pz_preview_expire(&pz_preview[i],render_now_ms);
        physical=live_input_mask;
        pz_effective_panels_locked(local_panel);
+       uint16_t saved_pixels[OT_PZ_OUTPUTS];
+       for(unsigned ch=0;ch<OT_PZ_OUTPUTS;ch++)saved_pixels[ch]=pz_outputs.outputs[ch].active_pixels;
        uint16_t local_active_revision[OT_PZ_OUTPUTS];
        memcpy(local_active_revision,pz_active_revision,sizeof(local_active_revision));
        local_tm=tm_profile;
@@ -3629,6 +3636,7 @@ static void led_task(void *p) {
            bool frame_captured[OT_CHAIN_COUNT]={false};
            bool probe_nonblack[OT_CHAIN_COUNT]={false};
            bool any_output_completed=false;
+           static unsigned previous_extent[OT_CHAIN_COUNT]={UINT32_MAX,UINT32_MAX};
            /* Reconfigure only after the preceding frame's async RMT transfers
             * have completed, and before starting ANY new lane transfer. */
            unsigned render_pixels[OT_CHAIN_COUNT]={0};
@@ -3646,8 +3654,10 @@ static void led_task(void *p) {
                }
                const bool diagnostic_active=local_diag.mode!=OT_PZ_DIAG_NONE&&
                    local_diag.lane==ch;
+               const uint16_t diagnostic_extent=diagnostic_active&&local_diag.endpoint<OT_PZ_MAX_PIXELS?
+                   (uint16_t)(local_diag.endpoint+1u):0u;
                render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels,
-                   commissioning_owned[ch],diagnostic_active);
+                   commissioning_owned[ch],diagnostic_extent);
                ot_pz_build_pixel_map(&local_panel[ch],pixel_zone_map[ch],pixel_logical_map[ch]);
                if(!output_failed[ch]){
                    frame_ready[ch]=strip_configure_channel(ch,render_pixels[ch]);
@@ -3658,7 +3668,14 @@ static void led_task(void *p) {
                        output_failed[ch]=true;
                    }
                }
-               if(!frame_ready[ch])ot_frame_snapshot_unavailable((uint8_t)ch);
+               if(!frame_ready[ch]||render_pixels[ch]==0u)ot_frame_snapshot_unavailable((uint8_t)ch);
+               if(frame_ready[ch]&&previous_extent[ch]!=render_pixels[ch]){
+                   ESP_LOGI(TAG,"RMT_EXTENT lane=%u saved=%u live=%u render=%u allocated=%u bytes=%u commissioning=%u diagnostic=%u",
+                       ch+1u,(unsigned)saved_pixels[ch],(unsigned)local_panel[ch].active_pixels,
+                       render_pixels[ch],(unsigned)strip_capacity[ch],render_pixels[ch]*3u,
+                       (unsigned)commissioning_owned[ch],(unsigned)diagnostic_active);
+                   previous_extent[ch]=render_pixels[ch];
+               }
            }
            /* A saved mapping can fail to reconfigure its RMT lane at runtime.
             * Keep good lanes rendering, but do not advertise all outputs ready. */
@@ -3679,6 +3696,18 @@ static void led_task(void *p) {
                ot_st_set_fault("global palette producer failed");
            for(int ch=0;ch<OT_CHAIN_COUNT;++ch){
                if(!frame_ready[ch])continue; /* failed channel is disabled; never write past old capacity */
+               if(render_pixels[ch]==0u){
+                   /* Healthy inactive lane: geometry applied, no RMT proof. */
+                   for(unsigned z=0;z<OT_OM_ZONES;z++){
+                       if(prior_fx_active[ch][z])ot_effects_1d_reset(&fx_state[ch][z],0u);
+                       prior_fx_active[ch][z]=false;
+                   }
+                   memset(prior_pixel_zone_map[ch],0xff,sizeof(prior_pixel_zone_map[ch]));
+                   portENTER_CRITICAL(&state_lock);
+                   pz_render_revision[ch]=local_active_revision[ch];
+                   portEXIT_CRITICAL(&state_lock);
+                   continue;
+               }
                const ot_om_output_t *output=&local_outputs[ch];
                ot_layout_t zone_layout;
                if(!ot_om_layout(output,&zone_layout)){
@@ -3967,8 +3996,11 @@ static void led_task(void *p) {
            }
            /* Acknowledged Stop and FPS must represent complete multi-output
             * refreshes, not only whichever lane happened to succeed. */
-           const bool full_frame=ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT);
-           ot_sw_idf_render_cycle(full_frame,any_output_completed,
+           const bool all_settled=ot_frame_all_settled(frame_ready,frame_submitted,render_pixels,OT_CHAIN_COUNT);
+           const bool full_frame=all_settled&&any_output_completed;
+           if(all_settled&&!any_output_completed&&output_runtime_fault_mask==0u&&!config_recovery_fault)
+               ot_sw_idf_render_idle();
+           else ot_sw_idf_render_cycle(full_frame,any_output_completed,
                                   output_runtime_fault_mask!=0u,config_recovery_fault);
            /* A created FreeRTOS task does not prove the image can render.
             * Confirm OTA only after every configured RMT lane completes its
@@ -3978,10 +4010,10 @@ static void led_task(void *p) {
               (!boot_network_diagnostics || http_startup_ready) &&
               ot_ble_radio_ever_ready() && !boot_frame_verified)
                boot_frame_verified=ot_ota_confirm_boot(true);
-           if(!native_rendering && full_frame){
+           if(!native_rendering && all_settled){
                portENTER_CRITICAL(&state_lock);
-               /* Both software refresh calls completed after this Stop was
-                * observed. This cannot establish the actual light state. */
+               /* All required transfers completed, or every lane safely retired.
+                * Logical STOP ACK, not optical proof. */
                if(local_stop_generation>stop_render_generation)
                    stop_render_generation=local_stop_generation;
                portEXIT_CRITICAL(&state_lock);
@@ -4002,9 +4034,12 @@ static void led_task(void *p) {
                last_completed_us=completed_us;
            }
            else{
-               portENTER_CRITICAL(&state_lock);
-               incomplete_frames++;
-               portEXIT_CRITICAL(&state_lock);
+               last_completed_us=0;
+               if(!all_settled){
+                   portENTER_CRITICAL(&state_lock);
+                   incomplete_frames++;
+                   portEXIT_CRITICAL(&state_lock);
+               }
            }
            if(frame_window_start_ms==0)frame_window_start_ms=ms;
            uint32_t span=ms-frame_window_start_ms;

@@ -185,10 +185,9 @@ void ot_pz_build_pixel_map(const ot_pz_output_t *output,
                            uint8_t zone_index[OT_PZ_MAX_PIXELS],
                            uint16_t logical_index[OT_PZ_MAX_PIXELS]);
 
-/* Runtime wire extent is not saved geometry. One black pixel keeps the
- * existing per-lane RMT completion proof without pacing Show at the budget. */
+/* Zero ordinary wire extent; separate commissioning and diagnostic exceptions. */
 uint16_t ot_pz_render_extent(uint16_t configured_pixels,bool commissioning_trigger,
-                             bool diagnostic_active);
+                             uint16_t diagnostic_extent);
 /* Raw commissioning inputs use the fixed IN1..IN8 wiring contract, independent
  * of any saved trigger-role profile. Brake > Reverse > directional > Parking. */
 ot_rgb_t ot_pz_fallback_color(unsigned lane,uint8_t raw_input_mask,

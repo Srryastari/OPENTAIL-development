@@ -703,9 +703,10 @@ void ot_pz_build_pixel_map(const ot_pz_output_t *out,
     }
 }
 uint16_t ot_pz_render_extent(uint16_t configured_pixels,bool commissioning_trigger,
-                             bool diagnostic_active){
+                             uint16_t diagnostic_extent){
     if(configured_pixels)return configured_pixels;
-    return (commissioning_trigger||diagnostic_active)?OT_PZ_MAX_PIXELS:1u;
+    if(commissioning_trigger)return OT_PZ_MAX_PIXELS; /* locked physical-only fallback */
+    return diagnostic_extent<=OT_PZ_MAX_PIXELS?diagnostic_extent:0u;
 }
 static ot_rgb_t scale_rgb(unsigned r,unsigned g,unsigned b,uint8_t brightness){
     return (ot_rgb_t){

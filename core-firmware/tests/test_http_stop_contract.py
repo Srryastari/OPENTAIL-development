@@ -77,7 +77,7 @@ ble_disconnect = section("void ot_ble_disconnect_show(void){", "static esp_err_t
 assert "if(owned_before)request_render_refresh();" in ble_disconnect
 assert ble_disconnect.index("portEXIT_CRITICAL(&state_lock);") < ble_disconnect.index("request_render_refresh();")
 render = section("static void led_task(void *p) {", "void app_main(void) {")
-assert "if(!native_rendering && full_frame)" in render
+assert "if(!native_rendering && all_settled)" in render
 assert "stop_render_generation=local_stop_generation;" in render
 assert "ulTaskNotifyTake(pdTRUE,timeout)" in render
 assert "uint32_t zone_elapsed=frame_ms-slot->started_ms;" in render

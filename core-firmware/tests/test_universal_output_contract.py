@@ -137,7 +137,7 @@ assert "output_refreshes[ch]++" not in render.split("esp_err_t e=led_strip_refre
 # A failed large output must never throttle good small lanes or their trigger updates.
 assert "uint16_t longest_pixels=0; /* Only successfully refreshed RMT lanes. */" in render
 success=render.split("esp_err_t e=led_strip_refresh_async_done(strip[ch]);",1)[1].split(
-    "const bool full_frame=ot_frame_all_submitted(",1
+    "const bool all_settled=ot_frame_all_settled(",1
 )[0]
 assert success.index("if(e!=ESP_OK){") < success.index("continue;") < success.index(
     "if(render_pixels[ch]>longest_pixels)"
@@ -146,17 +146,17 @@ assert "longest_pixels=(uint16_t)render_pixels[ch];" in success
 assert "ot_fps_pacer_observe(&pacer,work_us,longest_pixels)" in render
 after_work=render.split("int64_t work_elapsed=esp_timer_get_time()-frame_started_us;",1)[1]
 assert "if(local_outputs[ch].active_pixels>longest_pixels)" not in after_work
-assert "ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT)" in core
-assert "if(!native_rendering && full_frame)" in core
+assert "ot_frame_all_settled(frame_ready,frame_submitted,render_pixels,OT_CHAIN_COUNT)" in core
+assert "if(!native_rendering && all_settled)" in core
 # Frame-completion accounting is a semantic guard, not a one-line formatting
 # requirement. Full-frame completion must precede the only success counter,
 # and the mutually exclusive failure branch must own the incomplete counter.
 # The compiled test_ot_frame_contract.c independently tests the all-lanes gate.
-completion_accounting = render.split("const bool full_frame=ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT);",1)[1].split("if(frame_window_start_ms==0)",1)[0]
+completion_accounting = render.split("const bool full_frame=all_settled&&any_output_completed;",1)[1].split("if(frame_window_start_ms==0)",1)[0]
 import re
 assert re.search(r"\bif\s*\(\s*full_frame\s*\)\s*\{?\s*frame_window_frames\s*\+\+\s*;", completion_accounting)
 assert len(re.findall(r"\bframe_window_frames\s*\+\+", render))==1
-assert re.search(r"\belse\s*\{\s*portENTER_CRITICAL\(&state_lock\);\s*incomplete_frames\s*\+\+\s*;\s*portEXIT_CRITICAL\(&state_lock\);\s*\}\s*$", completion_accounting)
+assert re.search(r"\bif\s*\(\s*!all_settled\s*\)\s*\{\s*portENTER_CRITICAL\(&state_lock\);\s*incomplete_frames\s*\+\+\s*;\s*portEXIT_CRITICAL\(&state_lock\);\s*\}", completion_accounting)
 assert len(re.findall(r"\bincomplete_frames\s*\+\+", render))==1
 # Timing samples and the measured FPS report cannot substitute for completed RMT.
 assert completion_accounting.index("frame_window_frames++") < completion_accounting.index("completed_interval_count++") < completion_accounting.index("last_completed_us=completed_us;") < completion_accounting.index("incomplete_frames++")

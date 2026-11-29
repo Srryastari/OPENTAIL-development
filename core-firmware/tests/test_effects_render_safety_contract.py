@@ -153,7 +153,7 @@ ordered(render,[
     "bool native_rendering=decision.show_requested;",
     "if(native_rendering&&local_fx_enabled){",
     "for(unsigned z=0;z<OT_OM_ZONES;z++)prior_fx_active[ch][z]=false;",
-    "if(!native_rendering && full_frame){",
+    "if(!native_rendering && all_settled){",
     "if(local_stop_generation>stop_render_generation)"
 ])
 assert "if(frame_captured[ch])ot_frame_snapshot_complete(false);" in render

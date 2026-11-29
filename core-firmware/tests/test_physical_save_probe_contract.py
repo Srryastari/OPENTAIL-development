@@ -129,6 +129,13 @@ assert "if(local_panel[ch].active_pixels==0u)" in render
 assert "commissioning_color[ch]=ot_pz_fallback_color(ch,physical,255u)" in render
 assert "render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels," in render
 assert "local_diag.lane==ch" in render
+assert "local_diag.endpoint+1u" in render
+assert "if(render_pixels[ch]==0u){" in render
+assert "const bool full_frame=all_settled&&any_output_completed;" in render
+assert "ot_sw_idf_render_idle();" in render
+boot_strip=core.split("static bool strip_init(void){",1)[1].split("static bool config_activation_idle(",1)[0]
+assert "const unsigned pixels=pz_outputs.outputs[ch].active_pixels;" in boot_strip
+assert "OT_PZ_MAX_PIXELS" not in boot_strip
 assert "bool trigger_here=commissioning_owned[ch]" in render
 assert "if(ot_om_full_range_show(fx_here,trigger_here,diagnostic_here))" in render
 assert "c=ot_om_limit_brightness(c,OT_SHOW_BRIGHTNESS_LIMIT);" in render
@@ -154,6 +161,7 @@ rmt_init=core.split("static bool strip_configure_channel(",1)[1].split("static b
 assert "RMT_OUTPUT_READY" in rmt_init and "out_pin[ch]" in rmt_init
 # Clearing the old full transfer before deleting/shrinking is mandatory.
 assert rmt_init.index("led_strip_clear(strip[ch])") < rmt_init.index("led_strip_del(strip[ch])") < rmt_init.index("led_strip_new_rmt_device(&cfg,&rmt,&next)")
+assert rmt_init.index("led_strip_del(strip[ch])") < rmt_init.index("if(pixels==0u)return true;") < rmt_init.index("led_strip_new_rmt_device(&cfg,&rmt,&next)")
 assert "led_strip_new_rmt_device(&cfg,&rmt,&next)" in rmt_init
 assert rmt_init.index("led_strip_new_rmt_device(&cfg,&rmt,&next)") < rmt_init.index("RMT_OUTPUT_READY")
 assert "BLE_FX_DECISION" in core and "BLE_FX_LANE" in core

@@ -9,7 +9,7 @@ core = (Path(__file__).resolve().parents[1] / "main/opentail_core.c").read_text(
 led = core.split("static void led_task(void *p) {", 1)[1].split("void app_main(void) {", 1)[0]
 startup = core.split("void app_main(void) {", 1)[1]
 done = "led_strip_refresh_async_done(strip[ch])"
-all_lanes = "const bool full_frame=ot_frame_all_submitted(frame_submitted,OT_CHAIN_COUNT)"
+all_lanes = "const bool full_frame=all_settled&&any_output_completed"
 gate = "if(full_frame && ot_sw_idf_stable() &&"
 confirm = "ot_ota_confirm_boot(true)"
 assert led.index(done) < led.index(all_lanes) < led.index(gate) < led.index(confirm)
