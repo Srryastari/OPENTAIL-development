@@ -506,7 +506,9 @@ class ComposeMainActivity : ComponentActivity() {
                 coreTriggerMapping.value = null // never reuse another controller's physical input mapping
                 outputs.clear() // controller readback is no longer trusted; keep unsaved outputDrafts
                 if (savingOutput.intValue >= 0)
-                    outputMessage.value = "Controller disconnected during Save. Result unknown; reconnect and Reload before retrying."
+                    outputMessage.value = if(panelSaveSubmittedDrafts.containsKey(savingOutput.intValue))
+                        "Connection lost. Reconnect to check whether your layout was saved."
+                    else "Connection lost before saving. Your edits are still here."
                 savingOutput.intValue = -1
                 panelSaveQueuedLane = -1 // uncertain BLE state: no automatic Save replay
                 panelSaveQueuedDraft = null
@@ -3734,8 +3736,8 @@ class ComposeMainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (savingOutput.intValue == index) Caption("Saving… verifying controller readback", t)
-            if(outputMessage.value.isNotBlank()) Caption(outputMessage.value.replace("CORE","controller"),t)
+            if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())
+                Caption(outputMessage.value.replace("CORE","controller"),t)
             if(outputToolsOpen) Pill("Test Solid Red · O"+(index+1),t,
                 enabled=ble.canControl()) {
                 testSavedOutputSolidRed(index)

@@ -122,7 +122,7 @@ check("Compose has independent drafts with automatic live preview and no prematu
           "val draft = runCatching { JSONObject(draftText) }",
           'outputMessage.value="Saving…"', "panelSaveQueuedDraft=draftText",
           "panelSaveSubmittedDrafts[lane]=requested",
-          "if (savingOutput.intValue == index) Caption(\"Saving…",
+          "if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())",
           'Pill(if (savingOutput.intValue == index) "Saving…" else "Save"'))
       and 'ble.savePanelV4(lane,requested)' in compose
       and 'ble.readPanelLaneSnapshot(index)' in compose

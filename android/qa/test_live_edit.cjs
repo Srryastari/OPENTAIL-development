@@ -167,7 +167,8 @@ assert(hardwareBlock.includes('panelSaveQueuedLane=index') &&
        compose.includes('ble.savePanelV4(lane,requested)') &&
        hardwareBlock.includes('PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)') &&
        hardwareBlock.includes('savingOutput.intValue=index') &&
-       hardwareBlock.includes('if (savingOutput.intValue == index) Caption("Saving…') &&
+       hardwareBlock.includes('if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())') &&
+       !hardwareBlock.includes('Caption("Saving…') &&
        hardwareBlock.includes('"Saving…" else "Save"') &&
        compose.includes('val completedSave = index == savingOutput.intValue') &&
        ble.includes('Arrays.equals(panelSaveWire,snapshot.wire)'),
