@@ -22,8 +22,13 @@ for(const required of [
   'project.setPixelColor(id,activePixel,hex)',
   'project.clearPixelColor(id,activePixel)',
   'PaletteEditor("Pixel "+activePixel',
-  'name=it', 'project.name(it)',
 ]) assert(zoneBlock.includes(required), 'Live layout regression: '+required);
+const localSettings=compose.split('private fun SettingsPage(')[1].split('private fun SettingsDiagnostics(')[0];
+assert(localSettings.includes('Title("Local project", t)') &&
+       localSettings.includes('Field(name,"Project name",t)') &&
+       localSettings.includes('name=it') && localSettings.includes('if (project.name(it)) refresh()') &&
+       !zoneBlock.includes('Field(name,"Project name",t)'),
+       'Renaming a phone project belongs in Local project settings.');
 assert(compose.includes('autoEventPreviewEffect.intValue = effectId') &&
        compose.includes('EffectsPreview(t, eventPreviewId, animateOffline=true, settingsOverride=') &&
        !compose.includes('selectedEffect.intValue = effectId') &&
