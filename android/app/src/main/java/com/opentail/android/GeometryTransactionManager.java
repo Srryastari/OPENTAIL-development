@@ -703,6 +703,20 @@ final class GeometryTransactionManager {
 
     /** Report every disagreeing field, with the observed and required values.
      * The record check deliberately excludes the app's cached manager. */
+    // Terminal firmware telemetry retains the retired session ID and its
+    // preview capacity. Only a paired, stable persistent map may retire it.
+    static boolean retiredStatus(PanelPreviewProtocol.Status status) {
+        return status!=null && status.leaseRemainingMs==0 &&
+            (status.state==PanelPreviewProtocol.STATE_COMMITTED ||
+             status.state==PanelPreviewProtocol.STATE_CANCELLED ||
+             status.state==PanelPreviewProtocol.STATE_EXPIRED);
+    }
+
+    static boolean noLiveSession(PanelPreviewProtocol.Status status) {
+        return status!=null && ((status.state==PanelPreviewProtocol.STATE_IDLE &&
+            status.sessionId==0)||retiredStatus(status));
+    }
+
     static String idleRecordBlocker(int lane,PanelPreviewProtocol.LaneSnapshot snapshot,
             PanelPreviewProtocol.Status status,boolean statusFresh) {
         String output="O"+(lane+1)+" ";
@@ -712,8 +726,8 @@ final class GeometryTransactionManager {
         if(snapshot.lane!=lane)mismatches.add("snapshot.lane="+snapshot.lane+" expected="+lane);
         if(status.lane!=lane)mismatches.add("status.lane="+status.lane+" expected="+lane);
         if(!statusFresh)mismatches.add("statusFresh=false expected=true");
-        if(status.state!=PanelPreviewProtocol.STATE_IDLE)mismatches.add("status.state="+status.state+" expected=IDLE(0)");
-        if(status.sessionId!=0)mismatches.add("status.sessionId="+status.sessionId+" expected=0");
+        if(!noLiveSession(status))mismatches.add("status.state="+status.state+
+            " sessionId="+status.sessionId+" leaseMs="+status.leaseRemainingMs+" expected=no live session");
         if(status.configPending||snapshot.pending)mismatches.add("pending: status="+status.configPending+" snapshot="+snapshot.pending+" expected=false");
         if(!status.persistent||!snapshot.persistent)mismatches.add("persistent: status="+status.persistent+" snapshot="+snapshot.persistent+" expected=true");
         if(status.hardSyncFault)mismatches.add("status.hardSyncFault=true expected=false");
@@ -722,7 +736,8 @@ final class GeometryTransactionManager {
         if(snapshot.stagedRevision!=status.stagedRevision)mismatches.add("stagedRevision: status="+status.stagedRevision+" snapshot="+snapshot.stagedRevision);
         if(status.activeRevision!=status.renderRevision)mismatches.add("renderRevision="+status.renderRevision+" status.activeRevision="+status.activeRevision);
         int savedPixels=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels;
-        if(status.pixelCapacity!=savedPixels)mismatches.add("pixelCapacity: status="+status.pixelCapacity+" snapshot.activePixels="+savedPixels);
+        if(!retiredStatus(status)&&status.pixelCapacity!=savedPixels)
+            mismatches.add("pixelCapacity: status="+status.pixelCapacity+" snapshot.activePixels="+savedPixels);
         return mismatches.isEmpty()?null:output+String.join("; ",mismatches);
     }
 
@@ -862,6 +877,22 @@ final class GeometryTransactionManager {
     static void validateMappingAgainstSnapshots(LayoutMapping mapping,
             PanelPreviewProtocol.LaneSnapshot[] snapshots,
             PanelPreviewProtocol.Status[] statuses) {
+        validateMappingAgainstSnapshots(mapping,snapshots,statuses,-1);
+    }
+
+    // The physical transaction owns exactly one output. Validate its live
+    // prerequisites; use any known other-lane map only for identity collisions.
+    // CORE additionally validates the entire candidate against its current pair.
+    static void validateSelectedMapping(int selected,LayoutMapping mapping,
+            PanelPreviewProtocol.LaneSnapshot[] snapshots,
+            PanelPreviewProtocol.Status[] statuses) {
+        if(selected<0||selected>1)throw new IllegalArgumentException("Invalid selected output");
+        validateMappingAgainstSnapshots(mapping,snapshots,statuses,selected);
+    }
+
+    private static void validateMappingAgainstSnapshots(LayoutMapping mapping,
+            PanelPreviewProtocol.LaneSnapshot[] snapshots,
+            PanelPreviewProtocol.Status[] statuses,int selected) {
         if(mapping==null||snapshots==null||snapshots.length!=2||
            statuses==null||statuses.length!=2)
             throw new IllegalArgumentException("Both authoritative output snapshots and statuses are required");
@@ -873,17 +904,19 @@ final class GeometryTransactionManager {
         for(int lane=0;lane<2;lane++) {
             PanelPreviewProtocol.LaneSnapshot snapshot=snapshots[lane];
             PanelPreviewProtocol.Status status=statuses[lane];
-            boolean idle=snapshot!=null&&status!=null&&
-                status.state==PanelPreviewProtocol.STATE_IDLE&&status.sessionId==0;
+            boolean selectedProof=selected<0||selected==lane;
+            if(!selectedProof&&snapshot==null)continue;
+            boolean idle=snapshot!=null&&noLiveSession(status);
             boolean otherLanePreview=snapshot!=null&&status!=null&&
                 status.state==PanelPreviewProtocol.STATE_ACTIVE&&status.sessionId!=0&&
                 status.baseRevision==snapshot.activeRevision&&status.leaseRemainingMs>0;
-            if(snapshot==null||status==null||snapshot.lane!=lane||status.lane!=lane||
+            if(snapshot==null||snapshot.lane!=lane||(selectedProof&&
+               (status==null||status.lane!=lane||
                snapshot.pending||!snapshot.persistent||(!idle&&!otherLanePreview)||
                status.configPending||!status.persistent||status.hardSyncFault||status.warningObserved||
                snapshot.activeRevision!=status.activeRevision||
                snapshot.stagedRevision!=status.stagedRevision||
-               status.activeRevision!=status.renderRevision)
+               status.activeRevision!=status.renderRevision)))
                 throw new IllegalArgumentException("CORE output "+(lane+1)+
                     " is not in a stable, persistent geometry state");
             current[lane]=PanelPreviewProtocol.MapIdentity.parse(snapshot);
@@ -891,7 +924,7 @@ final class GeometryTransactionManager {
                 throw new IllegalArgumentException("Authoritative map lane identity mismatch");
             // An idle status describes the saved map. A leased preview reports
             // the requested live length, which may differ until its owner saves.
-            if(idle&&status.pixelCapacity!=current[lane].activePixels)
+            if(selectedProof&&idle&&!retiredStatus(status)&&status.pixelCapacity!=current[lane].activePixels)
                 throw new IdlePixelCountMismatch(lane,status.pixelCapacity,current[lane].activePixels);
             for(PanelPreviewProtocol.MapPanel panel:current[lane].panels) {
                 if(currentZones.containsKey(panel.id))
@@ -909,6 +942,7 @@ final class GeometryTransactionManager {
             }
         }
         for(int lane=0;lane<2;lane++) {
+            if(selected>=0&&lane!=selected)continue;
             MappedLane proposed=mapping.lane(lane);
             PanelPreviewProtocol.MapIdentity active=current[lane];
             if(proposed.activePixels<0||proposed.activePixels>2000)
@@ -1010,7 +1044,8 @@ final class GeometryTransactionManager {
     synchronized boolean acceptBegin(PanelPreviewProtocol.Status status) {
         if(state!=State.BEGINNING||status==null||status.state!=PanelPreviewProtocol.STATE_ACTIVE||
            status.lane!=lastConfirmed.lane||status.sessionId==0||
-           status.baseRevision!=lastConfirmed.revision||status.pixelCapacity==0)return false;
+           status.baseRevision!=lastConfirmed.revision||status.pixelCapacity<0||
+           status.pixelCapacity>2000)return false;
         sessionId=status.sessionId;candidateCrc32=status.candidateCrc32;
         state=State.ACTIVE;return true;
     }
