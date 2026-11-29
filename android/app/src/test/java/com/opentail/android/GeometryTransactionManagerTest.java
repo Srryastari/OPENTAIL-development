@@ -72,6 +72,55 @@ public class GeometryTransactionManagerTest {
         return new PanelPreviewProtocol.LaneSnapshot(parsed,wire);
     }
 
+    private static byte[] idleStatusBytes(int lane,int revision,int pixels) {
+        byte[] b=new byte[61];b[0]=2;b[1]=0;b[2]=(byte)lane;b[3]=3;
+        put16(b,8,revision);put16(b,10,pixels);
+        put16(b,22,revision);put16(b,24,revision);put16(b,26,revision);
+        b[29]=1;
+        return b;
+    }
+
+    @Test public void nameOnlySaveRequiresFreshSelectedLaneIdleProofWithoutBegin() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            PanelPreviewProtocol.LaneSnapshot empty=fullSnapshot(
+                PanelV4LayoutProtocol.expectedFactoryMap(lane),2);
+            JSONObject populated=PanelV4DraftCodec.fromSnapshot(empty).put("pixels",39);
+            populated.getJSONArray("zones").put(new JSONObject()
+                .put("name","Original").put("pixels",39).put("role","unassigned"));
+            byte[] wire=PanelV4DraftCodec.encode(lane,populated,empty);
+            PanelPreviewProtocol.LaneSnapshot snapshot=fullSnapshot(wire,3);
+            GeometryTransactionManager manager=new GeometryTransactionManager(
+                new GeometryTransactionManager.Snapshot(lane,3,wire));
+            byte[] statusBytes=idleStatusBytes(lane,3,39);
+            PanelPreviewProtocol.Status idle=PanelPreviewProtocol.Status.parse(statusBytes);
+            JSONObject renamed=PanelV4DraftCodec.fromSnapshot(snapshot).put("name","Renamed");
+            renamed.getJSONArray("zones").getJSONObject(0).put("name","Renamed zone");
+            GeometryTransactionManager.MappedLane base=
+                GeometryTransactionManager.fromV4SaveCandidate(lane,wire);
+            assertTrue(GeometryTransactionManager.sameLiveGeometry(base,
+                GeometryTransactionManager.fromV4SaveCandidate(lane,
+                    PanelV4DraftCodec.encode(lane,renamed,snapshot))));
+            assertNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,idle,true,manager));
+            assertEquals(GeometryTransactionManager.State.READY,manager.state());
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,idle,false,manager));
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,null,idle,true,manager));
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(idleStatusBytes(1-lane,3,39)),true,manager));
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(idleStatusBytes(lane,4,39)),true,manager));
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(idleStatusBytes(lane,3,40)),true,manager));
+            byte[] pending=statusBytes.clone();pending[28]=1;
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(pending),true,manager));
+            byte[] faulty=statusBytes.clone();faulty[60]=2;
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,
+                PanelPreviewProtocol.Status.parse(faulty),true,manager));
+            assertTrue(manager.requestBegin());
+            assertNotNull(GeometryTransactionManager.idleSaveBlocker(lane,snapshot,idle,true,manager));
+        }
+    }
+
     @Test public void acknowledgedLiveAndAtomicSaveUseIdenticalFullPhysicalGeometry() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] factory=PanelV4LayoutProtocol.expectedFactoryMap(lane);
