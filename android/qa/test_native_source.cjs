@@ -1663,6 +1663,23 @@ assert(queuedSave &&
   queuedSave.includes('queuedSaveTimedOut(lane,"durable Save transport admission")') &&
   !queuedSave.includes('panelSaveQueuedChecks'),
   'Selected-output Save must wait for exact accepted live geometry, not ATT completion or 100 Compose polls');
+// Regression: a name-only Save must not be trapped behind an unqueued BEGIN.
+assert(queuedSave.indexOf('val idleMatches=') < queuedSave.indexOf('pumpPanelGeometry()') &&
+  queuedSave.includes('ble.panelIdleSaveBlocker(lane)') &&
+  queuedSave.includes('ble.refreshStalePanelPrerequisite(lane,false)') &&
+  queuedSave.includes('BEGIN not queued: "+ble.panelBeginBlocker(lane,panelGeometryMapping)') &&
+  queuedSave.includes('startPanelGeometryPreview(lane)') &&
+  compose.includes('!(panelSaveQueuedLane==lane&&!panelGeometryBeginRequested[lane])') &&
+  bleSource.includes('GeometryTransactionManager.idleSaveBlocker(lane,snapshot,status,') &&
+  bleSource.includes('if(panelSnapshotQueuedLane>=0)return panelSnapshotQueuedLane==lane;'),
+  'P0 Save must actively repair stale prerequisites, admit verified metadata without BEGIN, and diagnose actual blockers');
+assert(pump.indexOf('if(nextPacket!=null)') <
+       pump.indexOf('if(panelReadQueued==2&&panelStatusExpectedLane>=0)') &&
+       pump.indexOf('if(panelReadQueued==2&&panelStatusExpectedLane>=0)') <
+       pump.indexOf('if(panelControlQueued)') &&
+       pump.indexOf('if(panelReadQueued==2&&panelStatusExpectedLane>=0)') <
+       pump.indexOf('if(panelSnapshotQueuedLane>=0)'),
+  'Expected lane ACK must retain Panel selection until read; STOP still wins');
 const p0StaleStatus=bleSource.split('private void panelStatusRead(')[1]
   ?.split('private void panelBeginReconciliation(')[0];
 const p0StatusPoll=bleSource.split('private void panelScheduleTransactionPoll(')[1]
