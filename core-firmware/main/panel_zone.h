@@ -162,6 +162,11 @@ bool ot_pz_preview_apply_updates(ot_pz_preview_t *state,unsigned lane,
                           bool pending,uint32_t now_ms);
 bool ot_pz_preview_heartbeat(ot_pz_preview_t *state,unsigned lane,
                           uint16_t base_revision,uint32_t now_ms);
+/* Caller serializes against rendering/expiration. A Save hold is acquired
+ * before releasing the acceptance lock; failed staging renews from completion. */
+bool ot_pz_preview_hold_save(ot_pz_preview_t *state,unsigned lane,
+                             uint16_t base_revision,uint32_t now_ms);
+void ot_pz_preview_finish_save(ot_pz_preview_t *state,bool staged,uint32_t now_ms);
 bool ot_pz_preview_expire(ot_pz_preview_t *state,uint32_t now_ms);
 void ot_pz_preview_cancel(ot_pz_preview_t *state);
 uint16_t ot_pz_zone_pixel_count(const ot_pz_zone_t *zone);

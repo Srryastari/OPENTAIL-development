@@ -260,6 +260,19 @@ bool ot_pz_activation_inputs_quiet(uint8_t instantaneous,uint8_t debounced,
     return instantaneous==0u && debounced==0u &&
            quiet_samples>=required_samples && current_epoch==expected_epoch;
 }
+bool ot_pz_preview_hold_save(ot_pz_preview_t *state,unsigned lane,
+                             uint16_t base_revision,uint32_t now_ms){
+    if(!state||!state->active||state->committing||lane>=OT_PZ_OUTPUTS||
+       state->lane!=lane||state->base_revision!=base_revision||
+       (int32_t)(now_ms-state->expires_ms)>=0)return false;
+    state->committing=true;
+    return true;
+}
+void ot_pz_preview_finish_save(ot_pz_preview_t *state,bool staged,uint32_t now_ms){
+    if(!state||!state->active||!state->committing||staged)return;
+    state->expires_ms=now_ms+OT_PZ_PREVIEW_LEASE_MS;
+    state->committing=false;
+}
 bool ot_pz_preview_expire(ot_pz_preview_t *state,uint32_t now_ms){
     if(!state||!state->active||state->committing)return false;
     if((int32_t)(now_ms-state->expires_ms)<0)return false;

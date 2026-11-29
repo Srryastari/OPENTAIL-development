@@ -64,6 +64,49 @@ static void preview_lifecycle(void){
     assert(!preview.active&&!preview.committing);
 }
 
+/* Exercise the same hold/finish helpers used under the production state lock.
+ * Save begins one millisecond before expiry; a renderer tick at expiry must
+ * not retire the shadow. A slow failed stage renews from completion. */
+static void save_at_preview_deadline(void){
+    ot_pz_controller_t committed;make_config(&committed);
+    ot_pz_preview_t preview={0};
+    const ot_pz_output_t next=resized(&committed.outputs[0],10u);
+    for(unsigned wrap=0;wrap<2u;wrap++){
+        const uint32_t started=wrap?UINT32_MAX-2000u:100u;
+        assert(ot_pz_preview_begin(&preview,&committed,0u,7u,7u,false,started));
+        assert(ot_pz_preview_update(&preview,0u,&next,7u,7u,false,started+1u));
+        const uint32_t deadline=preview.expires_ms;
+        assert(!ot_pz_preview_hold_save(&preview,1u,7u,deadline-1u));
+        assert(!ot_pz_preview_hold_save(&preview,0u,6u,deadline-1u));
+        assert(ot_pz_preview_hold_save(&preview,0u,7u,deadline-1u));
+        assert(!ot_pz_preview_hold_save(&preview,0u,7u,deadline-1u));
+        assert(!ot_pz_preview_expire(&preview,deadline));
+        assert(!ot_pz_preview_expire(&preview,deadline+6000u));
+        assert(preview.active&&preview.committing);
+        assert(preview.candidate.outputs[0].active_pixels==10u);
+        assert(!ot_pz_preview_update(&preview,0u,&next,7u,7u,false,deadline+6000u));
+        const uint32_t completed=deadline+6001u;
+        ot_pz_preview_finish_save(&preview,false,completed);
+        assert(preview.active&&!preview.committing);
+        assert(preview.expires_ms==completed+OT_PZ_PREVIEW_LEASE_MS);
+        assert(!ot_pz_preview_expire(&preview,preview.expires_ms-1u));
+        assert(ot_pz_preview_expire(&preview,preview.expires_ms));
+        assert(!ot_pz_preview_hold_save(&preview,0u,7u,completed));
+        assert(ot_pz_preview_begin(&preview,&committed,0u,7u,7u,false,started));
+        assert(!ot_pz_preview_hold_save(&preview,0u,7u,preview.expires_ms));
+        assert(ot_pz_preview_expire(&preview,preview.expires_ms));
+        assert(ot_pz_preview_begin(&preview,&committed,0u,7u,7u,false,started));
+        assert(ot_pz_preview_hold_save(&preview,0u,7u,preview.expires_ms-1u));
+        ot_pz_preview_finish_save(&preview,true,completed);
+        assert(preview.active&&preview.committing);
+        assert(!ot_pz_preview_expire(&preview,completed+OT_PZ_PREVIEW_LEASE_MS));
+        /* The durable promotion path, not lease timeout, retires success. */
+        ot_pz_preview_cancel(&preview);
+        assert(!preview.active&&!preview.committing);
+    }
+    assert(committed.outputs[0].active_pixels==20u);
+    puts("PASS Save at preview deadline: atomic hold, late failure fresh lease, success held through promotion, exact-expiry rejection and uint32 wrap");
+}
 static void range_transaction(void){
     ot_pz_controller_t committed;make_config(&committed);
     ot_pz_preview_t preview={0};
@@ -265,7 +308,7 @@ static void activation_quiet_window(void){
     assert(!ot_pz_activation_inputs_quiet(0u,0u,4u,4u,100u,99u));
 }
 int main(void){
-    preview_lifecycle();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();activation_quiet_window();
+    preview_lifecycle();save_at_preview_deadline();range_transaction();metadata_compatible_save_contract();fresh_zero_to_100_unsaved_preview();two_unsaved_lanes_save_and_reconnect();activation_quiet_window();
     printf("Issue126 static object sizes: controller=%zu preview=%zu max_pixels_per_lane=%u wire_bytes=%u\\n",
            sizeof(ot_pz_controller_t),sizeof(ot_pz_preview_t),
            (unsigned)OT_PZ_MAX_PIXELS,(unsigned)OT_PZ_MAX_WIRE_BYTES);

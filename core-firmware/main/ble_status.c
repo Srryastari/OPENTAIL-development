@@ -658,6 +658,12 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
                 (unsigned)panel_save_status(save_rc),
                 (unsigned long)((esp_timer_get_time()-stage_started_us)/1000LL));
             panel_ack(opcode,lane,panel_save_status(save_rc));
+            /* Match CORE's completion-relative recovery grace on failed staging;
+             * the GATT transaction must not expire using the pre-Save deadline. */
+            if(save_rc==4&&panel_preview_tx.active&&panel_preview_tx.lane==lane){
+                panel_preview_tx.expires_ms=(uint32_t)(esp_timer_get_time()/1000LL)+
+                                            OT_PZ_PREVIEW_LEASE_MS;
+            }
             if(save_rc==0&&panel_preview_tx.active&&panel_preview_tx.lane==lane){
                 /* Exact no-op leaves the revision unchanged. A metadata-only
                  * Save does NOT: wait for durable v4 pair promotion even if

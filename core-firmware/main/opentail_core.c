@@ -1612,10 +1612,10 @@ int ot_ble_panel_save(uint8_t lane,const ot_pz_output_t *next,uint16_t base_revi
     if(!input_sampler_ready||!config_promotion_ready||config_recovery_fault||!pz_save_done)return 2;
     if(!om_write_mutex||xSemaphoreTake(om_write_mutex,pdMS_TO_TICKS(2000))!=pdTRUE)return 2;
     const TickType_t now=xTaskGetTickCount();
-    const uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000LL);
     ot_pz_controller_t *candidate=&pz_pair_workspace.candidate;
     bool busy,stale,exhausted,live_match=false,structural_conflict=false;
     portENTER_CRITICAL(&state_lock);
+    const uint32_t now_ms=(uint32_t)(esp_timer_get_time()/1000LL);
     *candidate=pz_outputs;
     /* Only the eight-byte UPDATE can accept a new physical topology.
      * Save may carry metadata absent from UPDATE (names, RGB/white gain,
@@ -1641,6 +1641,11 @@ int ot_ble_panel_save(uint8_t lane,const ot_pz_output_t *next,uint16_t base_revi
     stale=pz_revision[lane]!=base_revision||pz_active_revision[lane]!=base_revision||
         !session_ok;
     exhausted=pz_revision[lane]==UINT16_MAX;
+    /* Renderer expiration and STOP share state_lock. Publish the Save hold
+     * atomically with acceptance, before any validation or journal work outside it. */
+    if(!busy&&!stale&&!exhausted&&live_match){
+        if(!ot_pz_preview_hold_save(&pz_preview[lane],lane,base_revision,now_ms))stale=true;
+    }
     portEXIT_CRITICAL(&state_lock);
     if(busy){xSemaphoreGive(om_write_mutex);return 2;}
     if(stale||exhausted){xSemaphoreGive(om_write_mutex);return 3;}
@@ -1657,15 +1662,16 @@ int ot_ble_panel_save(uint8_t lane,const ot_pz_output_t *next,uint16_t base_revi
         xSemaphoreGive(om_write_mutex);return 0;
     }
     candidate->outputs[lane]=*next;
-    if(!ot_pz_valid(candidate)){xSemaphoreGive(om_write_mutex);return 1;}
-    /* Freeze accepted live geometry during the journal transaction. A render
-     * frame continues to use the same shadow pixels until staged+active v4
-     * readback promotes that map; no black frame or FX phase reset. */
-    if(live_match){
-        portENTER_CRITICAL(&state_lock);
-        pz_preview[lane].committing=true;
-        portEXIT_CRITICAL(&state_lock);
+    if(!ot_pz_valid(candidate)){
+        /* Invalid full candidate never starts a journal or extends a lease. */
+        if(live_match){
+            portENTER_CRITICAL(&state_lock);
+            pz_preview[lane].committing=false;
+            portEXIT_CRITICAL(&state_lock);
+        }
+        xSemaphoreGive(om_write_mutex);return 1;
     }
+    /* The accepted live geometry is already frozen under state_lock. */
     /* Preserve one action and the durable-stage ACK: the host waits for a
      * single worker result, retaining the writer mutex across the handoff.
      * No retry or timeout can report an uncertain NVS outcome as success.
@@ -1683,12 +1689,9 @@ int ot_ble_panel_save(uint8_t lane,const ot_pz_output_t *next,uint16_t base_revi
     const uint32_t save_completed_ms=(uint32_t)(esp_timer_get_time()/1000LL);
     if(live_match){
         portENTER_CRITICAL(&state_lock);
-        if(!saved){
-            /* Failed/uncertain NVS outcome is never silently retried. Keep
-             * the previously accepted preview available for reconciliation. */
-            pz_preview[lane].committing=false;
-            pz_preview[lane].expires_ms=save_completed_ms+OT_PZ_PREVIEW_LEASE_MS;
-        }
+        /* A failed/uncertain NVS outcome is never silently retried.
+         * The shared lease helper retains the shadow for reconciliation. */
+        ot_pz_preview_finish_save(&pz_preview[lane],saved,save_completed_ms);
         /* On success keep the preview rendered until pz_promote() publishes
          * the confirmed active revision and retires it atomically. */
         portEXIT_CRITICAL(&state_lock);

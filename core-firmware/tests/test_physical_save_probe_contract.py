@@ -118,7 +118,9 @@ assert "panel_upload_started_us=esp_timer_get_time();" in panel_cfg
 assert panel_cfg.index("BLE_PANEL_UPLOAD_BEGIN") < panel_cfg.index("BLE_PANEL_UPLOAD_COMPLETE")
 assert panel_cfg.index("BLE_PANEL_UPLOAD_COMPLETE") < panel_cfg.index("ot_ble_panel_save(lane,&output,panel_upload_revision)") < panel_cfg.index("BLE_PANEL_SAVE_RESULT") < panel_cfg.index("panel_ack(opcode,lane,panel_save_status(save_rc))")
 # Failure recovery must grant a full fresh lease after the worker completes.
-assert v4save.index("xSemaphoreTake(pz_save_done,portMAX_DELAY);") < v4save.index("const uint32_t save_completed_ms=") < v4save.index("pz_preview[lane].expires_ms=save_completed_ms+OT_PZ_PREVIEW_LEASE_MS;")
+assert v4save.index("xSemaphoreTake(pz_save_done,portMAX_DELAY);") < v4save.index("const uint32_t save_completed_ms=") < v4save.index("ot_pz_preview_finish_save(&pz_preview[lane],saved,save_completed_ms)")
+assert "if(save_rc==4&&panel_preview_tx.active&&panel_preview_tx.lane==lane)" in panel_cfg
+assert panel_cfg.index("const int save_rc=ot_ble_panel_save(") < panel_cfg.index("if(save_rc==4&&panel_preview_tx.active")
 render=core.split("static void led_task(void *p) {",1)[1]
 assert "if(zone>=0&&role!=OT_PZ_ROLE_UNASSIGNED&&role!=OT_OM_OFF)" in render
 assert "c=ot_pz_fallback_color" not in render
