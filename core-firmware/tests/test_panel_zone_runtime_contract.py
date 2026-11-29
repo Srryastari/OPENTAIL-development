@@ -338,6 +338,24 @@ assert "OT_PZ_TX_STATUS_V2_VERSION 2u" in protocol_header
 assert "OT_PZ_TX_STATUS_V2_BYTES 61u" in protocol_header
 assert "OT_PZ_MAX_RANGES_PER_ZONE,0x1fu" in ble  # bit4: live unsaved output-capacity provisioning
 
+# Live versus persisted: a session reset retires the actual volatile CORE
+# candidate, not only its GATT transaction bookkeeping. Never let a read or
+# preview mutation call the durable journal writer.
+session_reset = ble.split("static void panel_session_reset(void){",1)[1].split("static void panel_ack(",1)[0]
+assert session_reset.index("ot_ble_panel_preview_cancel();") < session_reset.index("memset(panel_preview_tx_lanes")
+assert "!panel_preview_tx.active&&!panel_preview_tx.committing," in status_handler
+assert "panel_preview_tx.status==OT_PZ_TX_IDLE," not in status_handler
+snapshot_read = cfg_writer.split("case 1u:{",1)[1].split("case 2u:{",1)[0]
+assert "ot_ble_panel_get(lane,&output" in snapshot_read
+assert "ot_ble_panel_save(" not in snapshot_read
+assert "PZ_SAVED_READ" in snapshot_read
+for mutation in (preview_begin,preview_update,preview_heartbeat):
+    assert "pz_save_controller_locked(" not in mutation
+    assert "ot_pz_pair_store_begin(" not in mutation
+    assert "nvs_set_blob(" not in mutation
+assert "PZ_BOOT_SAVED" in core and "PZ_BOOT_PENDING" in core
+print("PASS persisted versus live isolation and pre-BLE boot evidence contracts")
+
 print("PASS Owner P0 protected-COMMITTING and sequence-watchdog source contracts")
 
 
