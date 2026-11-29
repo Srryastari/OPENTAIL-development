@@ -135,6 +135,7 @@ class ComposeMainActivity : ComponentActivity() {
     private var panelSaveQueuedDraft: String? = null
     private var panelSaveQueuedStartedMs = 0L
     private var panelSaveLastStep = ""
+    private var panelIdleSaveRecovery: GeometryTransactionManager.IdleSaveRecovery? = null
     // This is an elapsed-time limit, not 100 Compose polls; verified
     // UPDATE status may legitimately require multiple asynchronous reads.
     private val panelSaveAckTimeoutMs = 45_000L
@@ -494,6 +495,7 @@ class ComposeMainActivity : ComponentActivity() {
                 panelSaveQueuedDraft = null
                 panelSaveQueuedStartedMs = 0L
                 panelSaveLastStep = ""
+                panelIdleSaveRecovery=null
                 panelSaveSubmittedDrafts.clear()
                 paletteV3Supported.value = false
                 paletteLoadedSlot.intValue = -1
@@ -2407,6 +2409,7 @@ class ComposeMainActivity : ComponentActivity() {
         panelSaveQueuedLane=-1
         panelSaveQueuedDraft=null
         panelSaveQueuedStartedMs=0L
+        panelIdleSaveRecovery=null
         savingOutput.intValue=-1
         tracePanelSave(lane,"BLOCKED "+reason)
         outputMessage.value="Save not sent: "+reason+". Unsaved draft retained."
@@ -2445,6 +2448,39 @@ class ComposeMainActivity : ComponentActivity() {
             endQueuedSaveWithoutWrite(lane,"selected output live geometry is unstable or uncertain; reconnect for authoritative snapshot")
             return
         }
+        // Once the metadata-only path encounters a mismatch, the same frozen
+        // Save owns one read-only repair. Do not start a BEGIN or re-encode
+        // from a partial snapshot while that repair is in flight.
+        val recovery=panelIdleSaveRecovery
+        if(recovery!=null) {
+            val blocker=ble.panelIdleSaveBlocker(lane)
+            when(recovery.evaluate(SystemClock.elapsedRealtime(),blocker,
+                    ble.idleSaveRereadPending(lane))) {
+                GeometryTransactionManager.IdleSaveRecovery.Action.REQUEST_REREAD -> {
+                    if(ble.requestIdleSaveReread(lane)) {
+                        recovery.markRereadQueued()
+                        tracePanelSave(lane,"metadata-only Save: serialized reread queued")
+                    } else {
+                        tracePanelSave(lane,"metadata-only reread admission: "+ble.panelSaveTransportBlocker())
+                    }
+                    return
+                }
+                GeometryTransactionManager.IdleSaveRecovery.Action.WAIT -> return
+                GeometryTransactionManager.IdleSaveRecovery.Action.BLOCK -> {
+                    val detail=ble.idleSaveRereadError() ?: recovery.failure(blocker)
+                    endQueuedSaveWithoutWrite(lane,"metadata-only Save reread blocked: "+detail)
+                    return
+                }
+                GeometryTransactionManager.IdleSaveRecovery.Action.READY -> {
+                    val error=ble.idleSaveRereadError()
+                    if(error!=null) {
+                        endQueuedSaveWithoutWrite(lane,"metadata-only Save reread failed: "+error)
+                        return
+                    }
+                    tracePanelSave(lane,"metadata-only Save reread agrees; checking frozen draft")
+                }
+            }
+        }
         val snapshot=ble.lastConfirmedPanelSnapshot(lane)
         if(snapshot==null) {
             ble.refreshStalePanelPrerequisite(lane,false)
@@ -2461,13 +2497,18 @@ class ComposeMainActivity : ComponentActivity() {
         val persisted=GeometryTransactionManager.fromV4SaveCandidate(lane,snapshot.wire)
         val unbegun=panelGeometryMapping==null||!panelGeometryBeginRequested[lane]
         val idleMatches=unbegun&&GeometryTransactionManager.sameLiveGeometry(persisted,upload)
+        if(recovery!=null&&!idleMatches) {
+            endQueuedSaveWithoutWrite(lane,"metadata-only Save: authoritative physical geometry changed during reread; review draft")
+            return
+        }
         val accepted=if(idleMatches) {
             // Metadata-only: no shadow session is necessary. A fresh same-lane
             // idle status must prove that the persisted geometry is rendered.
             val blocker=ble.panelIdleSaveBlocker(lane)
             if(blocker!=null) {
-                ble.refreshStalePanelPrerequisite(lane,false)
-                queuedSaveTimedOut(lane,"metadata-only Save: "+blocker)
+                tracePanelSave(lane,"metadata-only Save: "+blocker)
+                panelIdleSaveRecovery=GeometryTransactionManager.IdleSaveRecovery(
+                    SystemClock.elapsedRealtime(),blocker)
                 return
             }
             tracePanelSave(lane,"persisted physical geometry matches; BEGIN unnecessary")
@@ -2523,6 +2564,7 @@ class ComposeMainActivity : ComponentActivity() {
         panelSaveQueuedLane=-1
         panelSaveQueuedDraft=null
         panelSaveQueuedStartedMs=0L
+        panelIdleSaveRecovery=null
         outputMessage.value="One Panel v4 Save submitted · verifying durable controller readback"
     }
 
@@ -3733,6 +3775,7 @@ class ComposeMainActivity : ComponentActivity() {
                             panelSaveQueuedDraft=draftText
                             panelSaveQueuedStartedMs=SystemClock.elapsedRealtime()
                             panelSaveLastStep=""
+                            panelIdleSaveRecovery=null
                             panelGeometryEpoch.intValue++ // keeps bounded Save admission checks alive
                             outputMessage.value="Verifying current live mapping before one Panel v4 Save..."
                             activateLaneState(index)
