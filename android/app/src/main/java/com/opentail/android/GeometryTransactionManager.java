@@ -701,6 +701,28 @@ final class GeometryTransactionManager {
         return true;
     }
 
+    /** Selected-lane metadata Save admission requires a verified rendered
+     * persistent baseline, not a preview session or another lane's status. */
+    static String idleSaveBlocker(int lane,PanelPreviewProtocol.LaneSnapshot snapshot,
+            PanelPreviewProtocol.Status status,boolean statusFresh,
+            GeometryTransactionManager manager) {
+        String output="O"+(lane+1)+" ";
+        if(snapshot==null||snapshot.lane!=lane)return output+"snapshot stale or wrong lane";
+        if(!statusFresh||status==null||status.lane!=lane)return output+"status stale or wrong lane";
+        if(manager==null||manager.syncUncertain()||manager.state()!=State.READY)
+            return output+"idle geometry not confirmed";
+        if(status.state!=PanelPreviewProtocol.STATE_IDLE||status.sessionId!=0||
+           status.configPending||!status.persistent||status.hardSyncFault||status.warningObserved||
+           snapshot.pending||!snapshot.persistent||snapshot.activeRevision!=status.activeRevision||
+           snapshot.stagedRevision!=status.stagedRevision||status.activeRevision!=status.renderRevision||
+           status.pixelCapacity!=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels)
+            return output+"idle status/snapshot revision or capacity mismatch";
+        Snapshot confirmed=manager.lastConfirmed();
+        if(confirmed==null||confirmed.lane!=lane||confirmed.revision!=snapshot.activeRevision||
+           !Arrays.equals(confirmed.wire,snapshot.wire))return output+"manager snapshot mismatch";
+        return null;
+    }
+
     static LayoutMapping mapLayout(NativeProject project) {
         if(project==null)throw new IllegalArgumentException("Layout project is required");
         @SuppressWarnings("unchecked")
