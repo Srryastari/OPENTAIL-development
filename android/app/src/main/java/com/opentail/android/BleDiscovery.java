@@ -650,21 +650,8 @@ final class BleDiscovery {
         PanelPreviewProtocol.LaneSnapshot snapshot=lastConfirmedPanelSnapshot(lane);
         PanelPreviewProtocol.Status status=panelStatuses[lane];
         GeometryTransactionManager manager=panelGeometryManagers[lane];
-        String output="O"+(lane+1)+" ";
-        if(snapshot==null)return output+"snapshot stale";
-        if(!panelStatusFresh[lane]||status==null)return output+"status stale";
-        if(manager==null||manager.syncUncertain()||manager.state()!=GeometryTransactionManager.State.READY)
-            return output+"idle geometry not confirmed";
-        if(status.lane!=lane||status.state!=PanelPreviewProtocol.STATE_IDLE||status.sessionId!=0||
-           status.configPending||!status.persistent||status.hardSyncFault||status.warningObserved||
-           snapshot.pending||!snapshot.persistent||snapshot.activeRevision!=status.activeRevision||
-           snapshot.stagedRevision!=status.stagedRevision||status.activeRevision!=status.renderRevision||
-           status.pixelCapacity!=PanelPreviewProtocol.MapIdentity.parse(snapshot).activePixels)
-            return output+"idle status/snapshot revision or capacity mismatch";
-        GeometryTransactionManager.Snapshot confirmed=manager.lastConfirmed();
-        if(confirmed==null||confirmed.revision!=snapshot.activeRevision||
-           !Arrays.equals(confirmed.wire,snapshot.wire))return output+"manager snapshot mismatch";
-        return null;
+        return GeometryTransactionManager.idleSaveBlocker(lane,snapshot,status,
+            panelStatusFresh[lane],manager);
     }
 
     private String panelControlQueueBlocker() {
