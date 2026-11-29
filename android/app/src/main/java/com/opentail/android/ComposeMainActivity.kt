@@ -2003,7 +2003,7 @@ class ComposeMainActivity : ComponentActivity() {
                 } else if(!panelGeometryLoadInProgress &&
                     lastAutoGeometryRefresh.intValue!=modelRevision) {
                     lastAutoGeometryRefresh.intValue=modelRevision
-                    refreshPanelGeometry()
+                    ble.refreshStalePanelPrerequisite(captureOutput.intValue,false)
                 }
             } else if(panelGeometryMapping!=null &&
                 !panelGeometryCommitRequested && !panelGeometryCancelRequested) {
@@ -2335,24 +2335,27 @@ class ComposeMainActivity : ComponentActivity() {
         }
         if(!ble.panelGeometryReady(lane)) {
             panelGeometryMessage.value="Selected output needs a fresh idle v4 status; other output playback remains active."
-            ble.refreshStalePanelPrerequisite(lane,true)
+            ble.refreshStalePanelPrerequisite(lane,false)
             return
         }
         try {
             val left=ble.lastConfirmedPanelSnapshot(0)
             val right=ble.lastConfirmedPanelSnapshot(1)
-            if(left==null||right==null)throw IllegalStateException("Both confirmed CORE snapshots are required")
+            val baseline=if(lane==0)left else right
+            if(baseline==null)throw IllegalStateException("Selected output requires a confirmed CORE snapshot")
             // The controller's verified Panel v4 maps are the baseline for
             // physical editing. An unsaved imported multi-range layout must
             // never be projected through the contiguous NativeProject model.
             val savedMapping=GeometryTransactionManager.LayoutMapping(arrayOf(
-                GeometryTransactionManager.fromV4SaveCandidate(0,left.wire),
-                GeometryTransactionManager.fromV4SaveCandidate(1,right.wire)))
+                left?.let { GeometryTransactionManager.fromV4SaveCandidate(0,it.wire) }
+                    ?: GeometryTransactionManager.MappedLane(0,0,emptyList(),emptyList()),
+                right?.let { GeometryTransactionManager.fromV4SaveCandidate(1,it.wire) }
+                    ?: GeometryTransactionManager.MappedLane(1,0,emptyList(),emptyList())))
             val mapping=withCurrentEditorDraft(savedMapping,lane)
             val mtu=ble.panelUpdateMtu()
             val batches=arrayOf(
-                if(lane==0) mapping.lane(0).descriptorBatches(left,mtu) else emptyList(),
-                if(lane==1) mapping.lane(1).descriptorBatches(right,mtu) else emptyList()
+                if(lane==0) mapping.lane(0).descriptorBatches(baseline,mtu) else emptyList(),
+                if(lane==1) mapping.lane(1).descriptorBatches(baseline,mtu) else emptyList()
             )
             panelGeometryMapping=mapping
             panelGeometryActiveLane=lane
@@ -2363,12 +2366,12 @@ class ComposeMainActivity : ComponentActivity() {
             panelGeometryNextBatch=intArrayOf(0,0)
             panelGeometryBeginRequested=booleanArrayOf(false,false)
             panelGeometryChanged=booleanArrayOf(
-                mapping.lane(0).activePixels!=PanelPreviewProtocol.MapIdentity.parse(left).activePixels,
-                mapping.lane(1).activePixels!=PanelPreviewProtocol.MapIdentity.parse(right).activePixels)
+                lane==0&&mapping.lane(0).activePixels!=PanelPreviewProtocol.MapIdentity.parse(baseline).activePixels,
+                lane==1&&mapping.lane(1).activePixels!=PanelPreviewProtocol.MapIdentity.parse(baseline).activePixels)
             panelGeometryActionStarted=booleanArrayOf(false,false)
             panelGeometryActionCommit=booleanArrayOf(false,false)
             panelGeometryActionDone=booleanArrayOf(false,false)
-            panelGeometryBaseRevisions=intArrayOf(left.activeRevision,right.activeRevision)
+            panelGeometryBaseRevisions=intArrayOf(left?.activeRevision?:-1,right?.activeRevision?:-1)
             panelGeometryCommitRequested=false
             panelGeometryCancelRequested=false
             panelGeometryDraftValid=true
@@ -2456,7 +2459,7 @@ class ComposeMainActivity : ComponentActivity() {
         panelSaveDraftBase=null
         panelSaveTapMs=0L
         tracePanelSave(lane,"BLOCKED "+reason)
-        outputMessage.value=message ?: "Couldn't save. Your edits are still here."
+        outputMessage.value=message ?: ("Couldn't save Output "+(lane+1)+": "+reason+". Your edits are still here.")
     }
 
     private fun queuedSaveTimedOut(lane:Int, step:String):Boolean {
@@ -2471,7 +2474,7 @@ class ComposeMainActivity : ComponentActivity() {
 
     private fun handlePendingBegin(lane:Int, stage:String) {
         val blocker=ble.panelBeginBlocker(lane,panelGeometryMapping)
-        val readLane=blocker.idleMismatchLane
+        val readLane=if(ble.panelIdleSaveBlocker(lane)!=null) lane else blocker.idleMismatchLane
         if(readLane<0) {
             queuedSaveTimedOut(lane,stage+": "+blocker.detail)
         } else if(panelBeginRereadLane>=0) {
@@ -2505,14 +2508,31 @@ class ComposeMainActivity : ComponentActivity() {
         activateLaneState(lane)
         val manager=ble.panelGeometryManager(lane)
         if(panelGeometryCommitRequested || panelGeometryCancelRequested ||
-            !panelGeometryDraftValid || (panelIdleSaveRecovery==null &&
-            (manager?.syncUncertain()==true ||
-            manager?.state()==GeometryTransactionManager.State.RECONCILING))) {
-            endQueuedSaveWithoutWrite(lane,"selected output live geometry is unstable or uncertain; reconnect for authoritative snapshot")
+            !panelGeometryDraftValid) {
+            endQueuedSaveWithoutWrite(lane,"selected output edit or transaction is not valid")
             return
         }
-        // The frozen Save owns one read-only repair of the disagreeing lane.
-        // Both outputs participate in identity validation before a live edit.
+        // A failed live attempt may recover only through authoritative
+        // reconciliation. A queued Save has never submitted durable bytes.
+        if(panelIdleSaveRecovery==null &&
+            (manager?.syncUncertain()==true ||
+             manager?.state()==GeometryTransactionManager.State.RECONCILING)) {
+            if(panelBeginRereadLane>=0) {
+                endQueuedSaveWithoutWrite(lane,"selected output remains uncertain after reread: "+manager?.lastError(),layoutReadError(lane))
+                return
+            }
+            panelBeginRereadLane=lane
+            panelIdleSaveRecovery=GeometryTransactionManager.IdleSaveRecovery(
+                SystemClock.elapsedRealtime(),ble.panelIdleSaveBlocker(lane)?:"selected output reconciliation")
+            return
+        }
+        if(panelGeometryBeginRequested[lane]&&manager?.state()==GeometryTransactionManager.State.READY&&
+            ble.panelIdleSaveBlocker(lane)==null) {
+            // A previously accepted lease has been retired by CORE. Discard
+            // only the obsolete local plan, not the user's unsaved draft.
+            clearPanelGeometryPreview("Preparing layout…")
+        }
+        // The frozen Save owns one read-only repair of its selected output.
         val recovery=panelIdleSaveRecovery
         if(recovery!=null) {
             val readLane=if(panelBeginRereadLane>=0) panelBeginRereadLane else lane
@@ -2672,11 +2692,18 @@ class ComposeMainActivity : ComponentActivity() {
             } else {
                 // Do not abandon the prepared mapping on a stale status.
                 // The transport serializes a fresh lane snapshot/status pair.
-                ble.refreshStalePanelPrerequisite(lane,true)
+                ble.refreshStalePanelPrerequisite(lane,false)
             }
             return
         }
         val manager=ble.panelGeometryManager(lane)?:return
+        if(manager.state()==GeometryTransactionManager.State.READY&&
+            ble.panelIdleSaveBlocker(lane)==null) {
+            // The firmware has authoritatively retired this preview. A future
+            // edit/Save can build a new plan from the saved image.
+            clearPanelGeometryPreview("Live session ended; unsaved edits retained.")
+            return
+        }
         if(manager.syncUncertain()) {
             panelGeometryMessage.value="Output "+(lane+1)+" synchronization uncertain; no further live writes"
             panelGeometryRevision.intValue++
