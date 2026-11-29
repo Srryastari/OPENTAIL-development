@@ -447,7 +447,16 @@ static void volatile_preview_vs_durable_power_cycle(void){
             memset(&live,0,sizeof(live));
             recover_expect(&io,NULL,&base,&next,true,true,2u,0u);
             assert(ot_pz_pair_store_finish(&io,&workspace,2u,NULL,NULL));
-            recover_expect(&io,NULL,&next,&next,false,false,2u,0u);
+            /* Recovery deliberately returns the previous active image plus
+             * pending promotion even after the durable pair is finalized.
+             * The boot config worker promotes it when inputs are safe. */
+            recover_expect(&io,NULL,&base,&next,true,false,2u,0u);
+            assert(ot_pz_pair_store_snapshot(&io,&workspace));
+            assert(!workspace.snapshot.has_intent);
+            assert(ot_pz_join(&workspace.snapshot.lane_active.candidate,
+                &workspace.snapshot.map_active.candidate,&workspace.pending.candidate));
+            assert(memcmp(&workspace.pending.candidate,&next,sizeof(next))==0);
+            assert(workspace.snapshot.map_active.candidate_revision[lane]==saved[lane]);
             assert(next.outputs[lane].active_pixels==pixels);
             assert(next.outputs[1u-lane].active_pixels==0u);
         }
