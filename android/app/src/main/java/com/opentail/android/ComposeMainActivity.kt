@@ -2443,8 +2443,9 @@ class ComposeMainActivity : ComponentActivity() {
         activateLaneState(lane)
         val manager=ble.panelGeometryManager(lane)
         if(panelGeometryCommitRequested || panelGeometryCancelRequested ||
-            !panelGeometryDraftValid || manager?.syncUncertain()==true ||
-            manager?.state()==GeometryTransactionManager.State.RECONCILING) {
+            !panelGeometryDraftValid || (panelIdleSaveRecovery==null &&
+            (manager?.syncUncertain()==true ||
+            manager?.state()==GeometryTransactionManager.State.RECONCILING))) {
             endQueuedSaveWithoutWrite(lane,"selected output live geometry is unstable or uncertain; reconnect for authoritative snapshot")
             return
         }
@@ -2454,8 +2455,8 @@ class ComposeMainActivity : ComponentActivity() {
         val recovery=panelIdleSaveRecovery
         if(recovery!=null) {
             val blocker=ble.panelIdleSaveBlocker(lane)
-            when(recovery.evaluate(SystemClock.elapsedRealtime(),blocker,
-                    ble.idleSaveRereadPending(lane))) {
+            val rereadPending=ble.idleSaveRereadPending(lane)
+            when(recovery.evaluate(SystemClock.elapsedRealtime(),blocker,rereadPending)) {
                 GeometryTransactionManager.IdleSaveRecovery.Action.REQUEST_REREAD -> {
                     if(ble.requestIdleSaveReread(lane)) {
                         recovery.markRereadQueued()
@@ -2467,7 +2468,14 @@ class ComposeMainActivity : ComponentActivity() {
                 }
                 GeometryTransactionManager.IdleSaveRecovery.Action.WAIT -> return
                 GeometryTransactionManager.IdleSaveRecovery.Action.BLOCK -> {
-                    val detail=ble.idleSaveRereadError() ?: recovery.failure(blocker)
+                    // Do not report a previous Save's read error if this
+                    // request never acquired the read slot. Preserve the
+                    // original mismatch when the replacement pair is incomplete.
+                    val detail=if(!recovery.rereadQueued()||rereadPending)
+                        recovery.failure(null)+"; bounded reread "+
+                            (if(rereadPending)"incomplete" else "not admitted")+
+                            ": "+ble.panelSaveTransportBlocker()
+                        else ble.idleSaveRereadError() ?: recovery.failure(blocker)
                     endQueuedSaveWithoutWrite(lane,"metadata-only Save reread blocked: "+detail)
                     return
                 }
