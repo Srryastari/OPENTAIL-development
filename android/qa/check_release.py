@@ -120,7 +120,8 @@ check("Compose has independent drafts with automatic live preview and no prematu
           "project.assignMany(", "BleConfigCodec.ORDERS", "layoutLiveEditPending.value=true", "queuePanelGeometryDraftUpdate()",
           "Assigned ", "if(outputToolsOpen)", "Remove zone", "+ Add zone",
           "val draft = runCatching { JSONObject(draftText) }",
-          "outputMessage.value=\"Verifying current live mapping before one Panel v4 Save...\"",
+          'outputMessage.value="Saving…"', "panelSaveQueuedDraft=draftText",
+          "panelSaveSubmittedDrafts[lane]=requested",
           "if (savingOutput.intValue == index) Caption(\"Saving…",
           'Pill(if (savingOutput.intValue == index) "Saving…" else "Save"'))
       and 'ble.savePanelV4(lane,requested)' in compose
