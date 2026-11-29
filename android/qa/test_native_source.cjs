@@ -1680,6 +1680,26 @@ assert(pump.indexOf('if(nextPacket!=null)') <
        pump.indexOf('if(panelReadQueued==2&&panelStatusExpectedLane>=0)') <
        pump.indexOf('if(panelSnapshotQueuedLane>=0)'),
   'Expected lane ACK must retain Panel selection until read; STOP still wins');
+// Fresh flags alone are not consistency proof. A forced reread must be
+// selected-lane, read-only, bounded and completed before durable admission.
+const forcedIdleRead=bleSource.split('boolean requestIdleSaveReread(int lane) {')[1]
+  ?.split('boolean idleSaveRereadPending')[0];
+assert(forcedIdleRead &&
+  forcedIdleRead.includes('panelSnapshotBusy||panelSnapshotQueuedLane>=0') &&
+  forcedIdleRead.includes('panelReadPending||panelReadQueued!=0') &&
+  forcedIdleRead.includes('panelIdleRereadLane=lane') &&
+  forcedIdleRead.includes('readPanelLaneSnapshot(lane)') &&
+  !forcedIdleRead.includes('panelSnapshotFresh[lane]&&panelStatusFresh[lane]') &&
+  bleSource.includes('panelIdleRereadSnapshotReady&&') &&
+  bleSource.includes('panelStatusExpectedLane==current.lane') &&
+  bleSource.includes('finishIdleSaveReread(mismatch)') &&
+  queuedSave.includes('ble.requestIdleSaveReread(lane)') &&
+  queuedSave.includes('recovery.markRereadQueued()') &&
+  queuedSave.includes('IdleSaveRecovery.Action.WAIT -> return') &&
+  queuedSave.includes('metadata-only Save reread blocked: ') &&
+  queuedSave.includes('if(recovery!=null&&!idleMatches)') &&
+  queuedSave.indexOf('recovery.evaluate(')<queuedSave.indexOf('ble.savePanelV4(lane,requested)'),
+  'Fresh but inconsistent idle telemetry must be reread once before any durable write; persistent mismatch fails closed');
 const p0StaleStatus=bleSource.split('private void panelStatusRead(')[1]
   ?.split('private void panelBeginReconciliation(')[0];
 const p0StatusPoll=bleSource.split('private void panelScheduleTransactionPoll(')[1]
