@@ -427,6 +427,11 @@ final class BleDiscovery {
     // A delayed read cannot assume that a previous command still owns the
     // firmware's shared lane selector. Select by read-only header first.
     private boolean panelStatusNeedsSelection=false,panelSnapshotSelectOnly=false;
+    private int panelSaveIntentLane=-1;
+    void setPanelSaveIntent(int lane) {panelSaveIntentLane=lane;}
+    void clearPanelSaveIntent(int lane) {
+        if(panelSaveIntentLane==lane)panelSaveIntentLane=-1;
+    }
     private int panelCancelLane=-1;
     private long panelCancelSession=0;
     private int panelStatusReadRetries=0,panelStatusRetryLease=0;
@@ -770,7 +775,8 @@ final class BleDiscovery {
         panelReadQueued=2;pumpQueue();return true;
     }
     boolean readPanelLaneSnapshot(int lane) {
-        if(lane<0||lane>1||!canReadPanelPreview())return false;
+        if(lane<0||lane>1||!canReadPanelPreview()||
+           (panelSaveIntentLane>=0&&panelSaveIntentLane!=lane))return false;
         // A second caller must not silently replace a queued lane's request.
         if(panelSnapshotQueuedLane>=0)return panelSnapshotQueuedLane==lane;
         if(panelSnapshotBusy&&panelSnapshotLane==lane)return true;
@@ -1077,10 +1083,16 @@ final class BleDiscovery {
     }
     private void panelSaveFinish(boolean success,String message,org.json.JSONObject confirmed) {
         int lane=panelSaveLane;
+        clearPanelSaveIntent(lane);
         panelSaveBusy=false;panelSaveWaitingWrite=false;panelSaveWaitingRead=false;
         panelSaveLane=-1;panelSaveWire=null;panelSaveBaseWire=null;
         panelSavePhase=0;panelSaveOffset=0;panelSaveVerificationReads=0;
         panelSaveVerifyDeadlineMs=0L;panelSaveLease++;
+        if(!success&&lane>=0&&lane<2) {
+            // Any ambiguous write outcome must be re-read before another
+            // explicit Save; do not automatically replay durable packets.
+            panelSnapshotFresh[lane]=false;panelStatusFresh[lane]=false;
+        }
         Log.i("OpenTailPanelSave","durable Save result lane="+lane+
             " confirmed="+success+"; never assume ATT ACK is persistent");
         if(lane>=0&&lane<2)cfgNotify(success,message,confirmed,lane,true);
@@ -1145,6 +1157,7 @@ final class BleDiscovery {
         pixelProbeRequests.clear();pixelProbeQueuedOwner=null;pixelProbeRequestLease++;
         panelReadQueued=0;panelReadPending=false;panelReadKind=0;panelReadWatchLease++;
         panelStatusExpectedLane=-1;panelStatusNeedsSelection=false;panelSnapshotSelectOnly=false;
+        panelSaveIntentLane=-1;
         panelCancelLane=-1;panelCancelSession=0;
         panelStatusReadRetries=0;panelStatusRetryLease++;
         panelSnapshotQueuedLane=-1;panelSnapshotBusy=false;panelSnapshotWaitingWrite=false;
@@ -2598,7 +2611,10 @@ final class BleDiscovery {
         catch(SecurityException ex){notifyStatus("Panel telemetry read permission denied");}
         if(!started){
             panelReadPending=false;panelReadKind=0;
-            notifyStatus("Panel telemetry read could not start");pumpQueue();return;
+            int lane=panelStatusExpectedLane;panelStatusExpectedLane=-1;
+            notifyStatus("Panel telemetry read could not start");
+            if(kind==2&&lane>=0)panelRetryStatusRead(owner,lane);
+            pumpQueue();return;
         }
         ui.postDelayed(()->{
             if(!stopped&&owner==gatt&&panelReadPending&&panelReadWatchLease==lease)
@@ -2734,8 +2750,15 @@ final class BleDiscovery {
             // Rebase only a READY manager with no outstanding live transaction,
             // and only after the reread proves a stable persistent idle image.
             if(mismatch==null&&manager!=null&&GeometryTransactionManager.noLiveSession(current)) {
-                manager.reconcile(current,new GeometryTransactionManager.Snapshot(
-                    verified.lane,verified.activeRevision,verified.wire));
+                if(manager.reconcile(current,new GeometryTransactionManager.Snapshot(
+                    verified.lane,verified.activeRevision,verified.wire))) {
+                    panelWatchdog.reconcile(current,true);
+                    decision=panelWatchdog.snapshot();
+                    if(panelReconciliationPending&&panelReconciliationLane==current.lane&&!decision.requiresReconciliation) {
+                        panelReconciliationPending=false;panelReconciliationLane=-1;
+                        panelReconciliationSnapshotVerified=false;panelReconciliationSnapshot=null;
+                    }
+                }
             }
             finishIdleSaveReread(mismatch);
         }
@@ -2803,6 +2826,11 @@ final class BleDiscovery {
                 panelReconciliationPending=true;
                 panelReconciliationLane=current.lane;
                 panelSnapshotQueuedLane=current.lane;
+            } else if(!stable) {
+                GeometryTransactionManager affected=panelGeometryManagers[current.lane];
+                if(affected!=null)affected.markSynchronizationUncertain("Authoritative snapshot/status did not converge");
+                panelStatusFresh[current.lane]=false;
+                notifyStatus("Output "+(current.lane+1)+" authoritative reconciliation did not converge; retry requires fresh read");
             } else if(reconciliationFailure!=null) {
                 panelNotify(current,reconciliationFailure);
                 if(reconciliationFailure.hardFault&&
@@ -2841,6 +2869,12 @@ final class BleDiscovery {
     private void panelBeginReconciliation(BluetoothGatt owner,
             PanelPreviewProtocol.Status current,TelemetrySequenceWatchdog.Decision decision) {
         if(owner!=gatt||!canControl())return;
+        if(panelSaveIntentLane>=0&&panelSaveIntentLane!=current.lane) {
+            // Do not start a cross-output recovery during a selected Save.
+            // Resume that lane's own read-only poll after the intent releases.
+            panelScheduleTransactionPoll(owner,current.lane);
+            return;
+        }
         if(panelReconciliationPending&&panelReconciliationLane!=current.lane) {
             // The other lane's verified transaction is in progress.
             // Never assign its snapshot or session ID to this lane.
@@ -2872,7 +2906,7 @@ final class BleDiscovery {
     }
 
     private void panelScheduleCommitPoll(BluetoothGatt owner) {
-        int lane=panelLastStatus==null?-1:panelLastStatus.lane;
+        int lane=panelReconciliationLane;
         if(lane>=0)panelScheduleTransactionPoll(owner,lane);
     }
 
@@ -2889,7 +2923,8 @@ final class BleDiscovery {
         if(manager==null)return;
         GeometryTransactionManager.State state=manager.state();
         if(state==GeometryTransactionManager.State.READY||state==GeometryTransactionManager.State.ACTIVE)return;
-        if(panelSaveBusy||panelSnapshotBusy||panelSnapshotQueuedLane>=0||panelReadPending||
+        if(panelSaveBusy||(panelSaveIntentLane>=0&&panelSaveIntentLane!=lane)||
+           panelSnapshotBusy||panelSnapshotQueuedLane>=0||panelReadPending||
            panelReadQueued!=0||panelControlQueueBlocker()!=null||panelIdleRereadLane>=0) {
             ui.postDelayed(()->panelPollWhenFree(owner,lane,lease),200L);
             return;
