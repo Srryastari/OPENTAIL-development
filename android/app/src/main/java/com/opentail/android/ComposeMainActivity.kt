@@ -291,6 +291,7 @@ class ComposeMainActivity : ComponentActivity() {
     // did not complete. A deferred request cannot survive STOP or disconnect.
     private fun playShowMode(effectId: Int) {
         queuedShowPlayEffect = null
+        if (!ShowSelectionGate.isCurrent(effectId,selectedEffect.intValue)) return
         if (effectId < 0 || NativeEffectCatalog.autoEventOnly(effectId)) {
             showModeNotice.value = "Select a Show Modes effect before playing"
             return
@@ -320,20 +321,31 @@ class ComposeMainActivity : ComponentActivity() {
         // Live editing is the DEFAULT. Offline rendering always updates;
         // if owner-authorized BLE can preview this effect, stream the gesture
         // automatically without an extra "Live Edit Mode" switch.
-        val effectId = effectOverride ?: prefs.getInt("effectId", 0)
+        val effectId = effectOverride ?: selectedEffect.intValue
+        // Stale gestures or delayed capability responses cannot revive the previous selection.
+        if (!ShowSelectionGate.isCurrent(effectId,selectedEffect.intValue) ||
+            prefs.getInt("effectId",-1)!=effectId) return
         if (!ble.canControl())
             showModeNotice.value = "Show not sent: connect and authorize the CORE owner"
         else if (supportedIds.value.isEmpty())
             showModeNotice.value = "Show not sent: CORE effect catalog is unavailable; tap Play to retry"
-        if (!ble.canControl() || supportedIds.value.isEmpty()) return
+        if (!ble.canControl()) return
+        if (supportedIds.value.isEmpty()) {
+            queuedShowPlayEffect=effectId
+            ble.readFxCapabilities()
+            return
+        }
+        queuedShowPlayEffect=null
         val paletteId = prefs.getInt("paletteId", 0)
         // Preflight BEFORE arming or coalescing a BLE packet. Otherwise
         // changing the effect, speed or color could silently replay palette
         // zero while the screen still shows an unsupported selected palette.
         if (effectId !in supportedIds.value ||
             !NativePaletteEngine.coreSupports(effectId, paletteId)) {
+            // Rejected current selection must not leave the previously selected
+            // effect running. Existing serialized STOP ordering is retained.
             if (liveArmed.value) {
-                livePreview.detach()
+                livePreview.stop()
                 liveArmed.value = false
             }
             showModeNotice.value = if (effectId !in supportedIds.value)
@@ -360,7 +372,8 @@ class ComposeMainActivity : ComponentActivity() {
             speed = prefs.getInt("speed", 128),
             intensity = prefs.getInt("intensity", 128),
             paletteId = NativePaletteEngine.corePreviewPalette(effectId, paletteId),
-            tertiary = if (TertiaryFxCommand.supported(effectId) &&
+            tertiary = if (ShowSelectionGate.thirdApplies(effectId,
+                NativePaletteEngine.corePreviewPalette(effectId,paletteId)) &&
                 (prefs.contains("wled.${effectId}.color2") ||
                  prefs.contains("wled.${effectId}.accent")))
                 prefs.getInt("wled.${effectId}.color2",
@@ -601,7 +614,9 @@ class ComposeMainActivity : ComponentActivity() {
                 supportedIds.value = available
                 queuedShowPlayEffect?.let { pending ->
                     queuedShowPlayEffect = null
-                    if (!ble.canControl())
+                    if (!ShowSelectionGate.isCurrent(pending,selectedEffect.intValue) || offlinePreview.value)
+                        Unit // Stale deferred Play must not overwrite a newer selection.
+                    else if (!ble.canControl())
                         showModeNotice.value = "Show cancelled: controller owner authorization unavailable"
                     else if (pending !in available)
                         showModeNotice.value = "Show not sent: CORE did not report selected effect capability"
@@ -1540,6 +1555,7 @@ class ComposeMainActivity : ComponentActivity() {
                             else if (prefs.contains("accent")) prefs.getInt("accent",0) else null)
                     },
                     onSelected = { id ->
+                        queuedShowPlayEffect=null
                         val outgoing = prefs.edit()
                         OfflinePreviewSettings.snapshot(prefs.getInt("effectId",-1),
                             { key,fallback -> prefs.getInt(key,fallback) },
@@ -1575,6 +1591,7 @@ class ComposeMainActivity : ComponentActivity() {
                         }
                     },
                     onParam = { id,key,value ->
+                        if(ShowSelectionGate.isCurrent(id,selectedEffect.intValue)){
                         val edit = prefs.edit().putInt("wled.${id}.${key}",value)
                         if(key in setOf("speed","intensity","brightness"))
                             edit.putInt(key,value)
@@ -1582,8 +1599,10 @@ class ComposeMainActivity : ComponentActivity() {
                         if(key in setOf("speed","intensity","brightness"))
                             previewCurrentEffect(id)
                         else invalidateCoreFrame()
+                        }
                     },
                     onColor = { id,slot,rgb ->
+                        if(ShowSelectionGate.isCurrent(id,selectedEffect.intValue)){
                         val key = when(slot) { 0->"foreground";1->"background";else->"accent" }
                         prefs.edit().putInt("wled.${id}.color${slot}",rgb)
                             .putInt("wled.${id}.${key}",rgb)
@@ -1591,11 +1610,14 @@ class ComposeMainActivity : ComponentActivity() {
                         // All three roles are renderer-owned. Third RGB is
                         // capability-gated before BLE, never silently dropped.
                         previewCurrentEffect(id)
+                        }
                     },
                     onPalette = { id,selected ->
+                        if(ShowSelectionGate.isCurrent(id,selectedEffect.intValue)){
                         prefs.edit().putInt("wled.${id}.palette",selected)
                             .putInt("paletteId",selected).apply()
                         previewCurrentEffect(id)
+                        }
                     }
                 )
             }

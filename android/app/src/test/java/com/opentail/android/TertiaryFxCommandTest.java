@@ -40,12 +40,18 @@ public class TertiaryFxCommandTest {
    assertEquals(95,popcorn[2]&255);assertEquals(1,popcorn[16]&255);
    assertEquals(0,popcorn[17]&255);assertEquals(0,popcorn[18]&255);assertEquals(0,popcorn[19]&255);
  }
+ @Test public void allTertiaryBrightnessValuesPreserveWireValue() {
+   for(int brightness=0;brightness<=255;brightness++){
+     byte[] p=TertiaryFxCommand.encode(38,1,1,255,0,0,0,255,0,brightness,128,128,4,0);
+     assertEquals(brightness,p[12]&255);assertEquals(38,p[2]&255);
+   }
+ }
  @Test public void invalidAuroraPaletteAndUnsupportedIdsFailClosed() {
    for(int id:new int[]{10,11,40,48,60,91,0,32781})
      assertFalse(TertiaryFxCommand.supported(id));
    try{TertiaryFxCommand.encode(38,1,1,1,2,3,4,5,6,24,128,128,5,0);fail();}
    catch(IllegalArgumentException expected){}
-   try{TertiaryFxCommand.encode(54,1,1,1,2,3,4,5,6,33,128,128,0,0);fail();}
+   try{TertiaryFxCommand.encode(54,1,1,1,2,3,4,5,6,256,128,128,0,0);fail();}
    catch(IllegalArgumentException expected){}
  }
 }

@@ -463,6 +463,9 @@ final class BleDiscovery {
     private volatile boolean tertiaryFx=false;
     boolean canContinuousFx(){return canControl() && continuousFx;}
     boolean canTertiaryFx(){return canContinuousFx() && tertiaryFx;}
+    boolean canTertiaryFxFor(int id,int palette){
+        return canTertiaryFx() && TertiaryFxCommand.supportedForFirmware(id,palette,coreInfoText);
+    }
     void setInfoListener(Consumer<String> listener){infoListener=listener;}
     private void clearInfo(){
         continuousFx=false;tertiaryFx=false;
