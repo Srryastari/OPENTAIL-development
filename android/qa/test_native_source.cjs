@@ -1238,7 +1238,7 @@ assert(bleSource.includes('55a56022-4915-7a92-cf44-b8b7102eaf30') &&
        bleSource.includes('boolean commitPanelPreview(') &&
        bleSource.includes('boolean heartbeatPanelPreview(') &&
        bleSource.includes('boolean cancelPanelPreview(') &&
-       bleSource.includes('GeometryTransactionManager.validateMappingAgainstSnapshots(mapping,snapshots,statuses)') &&
+       bleSource.includes('GeometryTransactionManager.validateSelectedMapping(lane,mapping,snapshots,statuses)') &&
        bleSource.includes('manager.requestBegin()') &&
        bleSource.includes('manager.queueUpdate(candidateWire,descriptors,negotiatedMtu)') &&
        bleSource.includes('manager.requestCommit(status)') &&
@@ -1682,7 +1682,7 @@ assert(queuedSave.indexOf('val idleMatches=') < queuedSave.indexOf('pumpPanelGeo
   queuedSave.includes('ble.refreshStalePanelPrerequisite(lane,false)') &&
   queuedSave.includes('handlePendingBegin(lane,"BEGIN not queued")') &&
   compose.includes('val blocker=ble.panelBeginBlocker(lane,panelGeometryMapping)') &&
-  compose.includes('val readLane=blocker.idleMismatchLane') &&
+  compose.includes('val readLane=if(ble.panelIdleSaveBlocker(lane)!=null) lane else blocker.idleMismatchLane') &&
   compose.includes('else if(panelBeginRereadLane>=0)') &&
   bleSource.includes('return new BeginBlocker(mismatch.getMessage(),mismatch.lane)') &&
   queuedSave.includes('startPanelGeometryPreview(lane)') &&
@@ -1725,11 +1725,35 @@ const p0StatusPoll=bleSource.split('private void panelScheduleTransactionPoll(')
 assert(p0StaleStatus &&
   p0StaleStatus.includes('panelRetryStatusRead(owner,expectedLane)') &&
   p0StaleStatus.includes('if(manager.acknowledgeUpdate(current))') &&
-  p0StatusPoll?.includes('panelPollLease[lane]==lease') &&
-  p0StatusPoll.includes('panelStatusExpectedLane=lane') &&
+  p0StatusPoll?.includes('panelPollLease[lane]!=lease') &&
+  p0StatusPoll.includes('panelStatusExpectedLane=lane;panelStatusNeedsSelection=true') &&
   bleSource.includes('panelPollLease[0]++;panelPollLease[1]++;') &&
   !bleSource.includes('panelPollLease++'),
   'Status from O2 cannot ACK O1 UPDATE or cancel its status poll');
+const selectedPreflight=bleSource.split('private String panelGeometryReadyBlocker(int lane) {')[1]
+  ?.split('boolean panelGeometryReady(int lane)')[0];
+const selectedBegin=bleSource.split('boolean beginPanelPreview(int lane,')[1]
+  ?.split('boolean updatePanelPreview(')[0];
+const statusRetry=bleSource.split('private void panelRetryStatusRead(')[1]
+  ?.split('private void panelStatusRead(')[0];
+assert(selectedPreflight?.includes('return panelIdleSaveBlocker(lane)') &&
+  !selectedPreflight.includes('for(int i=0;i<2;i++)') &&
+  selectedBegin?.includes('validateSelectedMapping(lane,mapping,snapshots,statuses)') &&
+  !selectedBegin.includes('for(int i=0;i<2;i++)') &&
+  bleSource.includes('BluetoothDevice.PHY_LE_1M_MASK,ui') &&
+  statusRetry?.includes('panelStatusExpectedLane=expectedLane;panelStatusNeedsSelection=true') &&
+  statusRetry.includes('panelStatusReadRetries>=3') &&
+  !statusRetry.includes('ui.postDelayed') &&
+  bleSource.includes('startPanelSnapshot(lane,true)') &&
+  bleSource.includes('if(panelSnapshotSelectOnly)') &&
+  bleSource.includes('panelSaveIntentLane>=0&&panelSaveIntentLane!=lane') &&
+  bleSource.includes('clearPanelSaveIntent(lane)') &&
+  compose.includes('ble.setPanelSaveIntent(index)') &&
+  compose.includes('ble.clearPanelSaveIntent(lane)') &&
+  bleSource.includes('if(manager!=null&&!panelReconciliationPending&&') &&
+  bleSource.includes('verifiedRetirement') &&
+  bleSource.includes('panelReconciliationLane=current.lane'),
+  'Selected Save owns lane selection; retries reselect, retired sessions reconcile, other output freshness never gates BEGIN');
 const p0Disconnect=compose.split('if (!ble.isConnected()) {')[1]
   ?.split('if (!ble.canControl())')[0];
 assert(p0Disconnect?.includes('clearPanelGeometryPreview(') &&
