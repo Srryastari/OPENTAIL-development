@@ -429,7 +429,16 @@ final class BleDiscovery {
     private volatile boolean panelSnapshotBusy=false,panelSnapshotWaitingWrite=false,
                              panelSnapshotWaitingRead=false,panelSnapshotAbortForStop=false;
     private volatile int panelSnapshotPhase=0,panelSnapshotOffset=0,panelSnapshotWatchLease=0;
-    private int panelSnapshotLane=-1;
+    private int panelSnapshotLane=-1,panelSnapshotChunkLimit=PanelV4LayoutProtocol.LEGACY_CHUNK;
+
+    boolean panelSnapshotPending(int lane) {
+        return panelSnapshotQueuedLane==lane||(panelSnapshotBusy&&panelSnapshotLane==lane);
+    }
+
+    private int layoutChunkLimit() {
+        return PanelV4LayoutProtocol.chunkLimit(panelCapabilities==null?0:panelCapabilities.flags,
+            negotiatedMtu);
+    }
     private byte[] panelSnapshotWire;
     private PanelPreviewProtocol.SnapshotHeader panelSnapshotHeader;
     private static final int PANEL_CONTROL_BEGIN=1,PANEL_CONTROL_COMMIT=2,PANEL_CONTROL_HEARTBEAT=3;
@@ -915,7 +924,7 @@ final class BleDiscovery {
         return true;
     }
 
-    boolean savePanelV4(int lane,String json) {
+    boolean savePanelV4(int lane,String json,PanelPreviewProtocol.LaneSnapshot expected) {
         if(lane<0||lane>1||!canReadPanelPreview()||panelSaveBusy||
            panelSnapshotBusy||panelSnapshotQueuedLane>=0||panelReadPending||
            panelReadQueued!=0||panelControlQueued||panelUpdateQueued||
@@ -925,7 +934,7 @@ final class BleDiscovery {
            nextPacket!=null||triggerMapBusy||fxCapsBusy||authPending||
            pairPending||challengePending)return false;
         PanelPreviewProtocol.LaneSnapshot base=lastConfirmedPanelSnapshot(lane);
-        if(base==null||base.pending||!base.persistent||base.activeRevision>=65535)
+        if(base==null||!base.sameSavedLayout(expected)||base.pending||!base.persistent||base.activeRevision>=65535)
             return false;
         try {
             byte[] candidate=PanelV4DraftCodec.encode(
@@ -1073,7 +1082,7 @@ final class BleDiscovery {
             panelSaveWrite(PanelV4LayoutProtocol.completeSave(panelSaveLane));
         }else {
             byte[] chunk=PanelV4LayoutProtocol.saveChunk(
-                panelSaveLane,panelSaveWire,panelSaveOffset);
+                panelSaveLane,panelSaveWire,panelSaveOffset,layoutChunkLimit());
             panelSaveLastCount=chunk.length-5;
             panelSaveWrite(chunk);
         }
@@ -1086,7 +1095,7 @@ final class BleDiscovery {
         panelSaveVerifyDeadlineMs=0L;panelSaveLease++;
         Log.i("OpenTailPanelSave","durable Save result lane="+lane+
             " confirmed="+success+"; never assume ATT ACK is persistent");
-        if(lane>=0&&lane<2)cfgNotify(success,message,confirmed,lane);
+        if(lane>=0&&lane<2)cfgNotify(success,message,confirmed,lane,true);
         if(!success)notifyStatus(message);
         pumpQueue();
     }
@@ -1483,6 +1492,9 @@ final class BleDiscovery {
                 (byte)cfgCrc,(byte)(cfgCrc>>8),(byte)cfgRevision,(byte)(cfgRevision>>8)});
     }
     private void cfgNotify(boolean ok,String message,org.json.JSONObject output,int index){
+        cfgNotify(ok,message,output,index,false);
+    }
+    private void cfgNotify(boolean ok,String message,org.json.JSONObject output,int index,boolean panelResult){
         if(configListener==null)return;
         // Output responses can be queued across a disconnect. They must not
         // repopulate new-device output state after an old CORE is discarded.
@@ -1490,6 +1502,7 @@ final class BleDiscovery {
         try{
             org.json.JSONObject response=new org.json.JSONObject();
             response.put("ok",ok);response.put("message",message);response.put("index",index);
+            response.put("panelResult",panelResult);
             if(output!=null)response.put("output",output);
             String content=response.toString();ui.post(()->{
                 if(!stopped && owner==gatt && configListener!=null)
@@ -3050,6 +3063,7 @@ final class BleDiscovery {
     private void startPanelSnapshot(int lane) {
         if(!canReadPanelPreview()||gatt==null)return;
         panelSnapshotBusy=true;panelSnapshotLane=lane;panelSnapshotPhase=0;
+        panelSnapshotChunkLimit=layoutChunkLimit();
         panelSnapshotOffset=0;panelSnapshotHeader=null;panelSnapshotAbortForStop=false;
         panelSnapshotFresh[lane]=false;panelStatusFresh[lane]=false;
         panelSnapshotWire=new byte[PanelPreviewProtocol.MAP_BYTES];
@@ -3119,7 +3133,7 @@ final class BleDiscovery {
                PanelPreviewProtocol.u16(value,3)!=panelSnapshotOffset)
                 throw new IllegalArgumentException("Panel snapshot chunk header/offset mismatch");
             int count=value.length-5;
-            if(count<1||count>15||panelSnapshotOffset+count>panelSnapshotWire.length)
+            if(count<1||count>panelSnapshotChunkLimit||panelSnapshotOffset+count>panelSnapshotWire.length)
                 throw new IllegalArgumentException("Panel snapshot chunk length out of range");
             System.arraycopy(value,5,panelSnapshotWire,panelSnapshotOffset,count);
             panelSnapshotOffset+=count;
@@ -3203,9 +3217,8 @@ final class BleDiscovery {
     }
 
     private void panelSnapshotReadNextChunk() {
-        byte[] packet=new byte[]{3,2,(byte)panelSnapshotLane,
-            (byte)panelSnapshotOffset,(byte)(panelSnapshotOffset>>>8)};
-        panelSnapshotWrite(packet);
+        panelSnapshotWrite(PanelV4LayoutProtocol.readChunk(
+            panelSnapshotLane,panelSnapshotOffset,panelSnapshotChunkLimit));
     }
 
     private void panelSnapshotFail(String message) {

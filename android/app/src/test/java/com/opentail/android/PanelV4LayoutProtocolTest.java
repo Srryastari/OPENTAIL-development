@@ -5,6 +5,36 @@ import static org.junit.Assert.*;
 
 /** Exact Firmware #127 Panel v4 factory reset and zero-LED wire contract. */
 public class PanelV4LayoutProtocolTest {
+    @Test public void layoutRoundTripsUseOnlyAdvertisedAndNegotiatedChunkSizes() {
+        assertEquals(15,PanelV4LayoutProtocol.chunkLimit(0x1f,247));
+        assertEquals(15,PanelV4LayoutProtocol.chunkLimit(0x3f,23));
+        assertEquals(92,PanelV4LayoutProtocol.chunkLimit(0x3f,100));
+        assertEquals(224,PanelV4LayoutProtocol.chunkLimit(0x3f,247));
+        assertEquals(224,PanelV4LayoutProtocol.chunkLimit(0x3f,517));
+        assertArrayEquals(new byte[]{3,2,0,0,0},PanelV4LayoutProtocol.readChunk(0,0,15));
+        for(int limit:new int[]{15,92,224}) {
+            byte[] source=PanelV4LayoutProtocol.expectedFactoryMap(1);
+            for(int i=2;i<source.length;i++)source[i]=(byte)(i*37);
+            byte[] received=new byte[source.length];
+            int offset=0,fragments=0;
+            while(offset<source.length) {
+                byte[] read=PanelV4LayoutProtocol.readChunk(1,offset,limit);
+                assertEquals(limit==15?5:6,read.length);
+                if(limit!=15)assertEquals(limit,read[5]&255);
+                byte[] write=PanelV4LayoutProtocol.saveChunk(1,source,offset,limit);
+                assertEquals((read[3]&255)|((read[4]&255)<<8),offset);
+                assertEquals(read[3],write[3]);assertEquals(read[4],write[4]);
+                int count=write.length-5;
+                assertEquals(Math.min(limit,source.length-offset),count);
+                System.arraycopy(write,5,received,offset,count);
+                offset+=count;
+                fragments++;
+            }
+            assertArrayEquals(source,received);
+            assertEquals(limit==15?45:limit==92?8:3,fragments);
+        }
+    }
+
     @Test public void bothFactoryLanesAreTrulyZeroAndDistinct() {
         for(int lane=0;lane<2;lane++) {
             byte[] wire=PanelV4LayoutProtocol.expectedFactoryMap(lane);
@@ -47,7 +77,7 @@ public class PanelV4LayoutProtocolTest {
         assertEquals(0x1234,(begin[7]&255)|((begin[8]&255)<<8));
         int offset=0;
         while(offset<wire.length) {
-            byte[] chunk=PanelV4LayoutProtocol.saveChunk(1,wire,offset);
+            byte[] chunk=PanelV4LayoutProtocol.saveChunk(1,wire,offset,PanelV4LayoutProtocol.LEGACY_CHUNK);
             assertTrue(chunk.length>=6&&chunk.length<=20);
             assertEquals(3,chunk[0]&255);assertEquals(4,chunk[1]&255);
             assertEquals(1,chunk[2]&255);

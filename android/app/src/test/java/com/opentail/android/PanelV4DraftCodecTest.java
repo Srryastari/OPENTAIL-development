@@ -23,6 +23,24 @@ public class PanelV4DraftCodecTest {
         parsed.verify(wire,wire[1]&255);
         return new PanelPreviewProtocol.LaneSnapshot(parsed,wire);
     }
+    @Test public void queuedSaveChecksTheDisplayedRevisionLaneAndEverySavedByte() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            byte[] original=PanelV4LayoutProtocol.expectedFactoryMap(lane);
+            put16(original,2,137);
+            PanelPreviewProtocol.LaneSnapshot displayed=snapshot(original,8);
+            assertTrue(snapshot(original.clone(),8).sameSavedLayout(displayed));
+            assertFalse(snapshot(original,9).sameSavedLayout(displayed));
+            assertFalse(snapshot(PanelV4LayoutProtocol.expectedFactoryMap(1-lane),8)
+                .sameSavedLayout(displayed));
+            byte[] changed=original.clone();
+            put16(changed,2,73);
+            assertFalse(snapshot(changed,8).sameSavedLayout(displayed));
+            assertFalse(displayed.sameSavedLayout(null));
+            JSONObject draft=PanelV4DraftCodec.fromSnapshot(displayed).put("pixels",73);
+            assertArrayEquals(changed,PanelV4DraftCodec.encode(lane,draft,displayed));
+        }
+    }
+
     @Test public void factoryZeroMapNeedsNoSyntheticPlaceholder() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] before=PanelV4LayoutProtocol.expectedFactoryMap(lane);

@@ -61,8 +61,8 @@ for(const required of ['MaterialTheme(colorScheme = scheme)',
   'frame!!.colorAt(sample)', 'CapsuleSlider(n, 0, 10000, t,', 'finished={ applyLiveZone() }',
   'project.previewZoneOffsets(id, n)', 'project.setPixelColor(id,activePixel,hex)',
   'project.assignMany(', 'project.setSequence(', 'project.importJson(', 'project.exportJson()',
-  'ble.canControl()', 'supportedIds.value', 'previewCurrentEffect()', 'ble.savePanelV4(lane,requested)',
-  'PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)']) {
+  'ble.canControl()', 'supportedIds.value', 'previewCurrentEffect()', 'ble.savePanelV4(lane,requested,expected)',
+  'PanelV4DraftCodec.encode(index,frozen,saved)']) {
   assert(compose.includes(required),'Active Compose implementation regressed: '+required);
 }
 assert(compose.includes('private fun CapsuleSlider(') &&
@@ -369,13 +369,13 @@ assert(hardware.includes('PanelV4DraftCodec.MAX_LEDS') &&
        hardware.includes('structureVersion++') &&
        hardware.includes('PanelV4DraftCodec.encode(index,draft,authoritative)') &&
        hardware.includes('panelSaveQueuedLane=index') &&
-       compose.includes('ble.savePanelV4(lane,requested)'),
+       compose.includes('ble.savePanelV4(lane,requested,expected)'),
   'CORE output editor must validate universal drafts and synchronize zone totals');
 // A rejected GATT save is not an in-flight hardware commit. Readback, not
 // request admission, remains the only success evidence.
 const beforeWriteFailure=compose.split('private fun endQueuedSaveWithoutWrite(')[1]
   ?.split('private fun queuedSaveTimedOut(')[0];
-assert(bleSource.includes('boolean savePanelV4(int lane,String json)') &&
+assert(bleSource.includes('boolean savePanelV4(int lane,String json,PanelPreviewProtocol.LaneSnapshot expected)') &&
        bleSource.includes('PanelPreviewProtocol.LaneSnapshot base=lastConfirmedPanelSnapshot(lane)') &&
        bleSource.includes('panelSaveBusy=true;panelSaveLane=lane;') &&
        bleSource.includes('panelSavePhase=4') &&
@@ -540,7 +540,7 @@ assert(bleSource.includes('frameCapture.busy() || palette.busy() || frameCallbac
 // Layout Reload Output1 was repeatedly blocked by the 500ms frame-preview
 // capture loop. Explicit READ must win without changing locked visual UI.
 const outputRead = bleSource.split('void readOutput(int index){')[1]
-  ?.split('boolean savePanelV4(int lane,String json)')[0];
+  ?.split('boolean savePanelV4(int lane,String json,PanelPreviewProtocol.LaneSnapshot expected)')[0];
 const queuedReadPump = bleSource.split('private void pumpQueue(){')[1]
   ?.split('private String preferredPending')[0];
 assert(outputRead &&
@@ -1400,7 +1400,7 @@ assert(layoutPage &&
        !compose.includes('panelSaveAfterPreviewLane') &&
        compose.includes('panelSaveQueuedLane=index') &&
        compose.includes('panelSaveSubmittedDrafts[lane]=requested') &&
-       compose.includes('ble.savePanelV4(lane,requested)') &&
+       compose.includes('ble.savePanelV4(lane,requested,expected)') &&
        !compose.includes('commitPanelGeometryPreview() // automatic') &&
        bleSource.includes('panelSaveVerificationReads<=8') &&
        bleSource.includes('STOP prioritized; durable Save must be reconciled') &&
@@ -1423,7 +1423,7 @@ assert(finalLayout && finalOutput &&
   finalOutput.includes('if(linkedId!=null && linkedIndex!=null)') &&
   finalOutput.includes('ZoneDotPreview(t,localCount,reversed)') &&
   finalOutput.includes('panelSaveQueuedLane=index') &&
-  compose.includes('ble.savePanelV4(lane,requested)') &&
+  compose.includes('ble.savePanelV4(lane,requested,expected)') &&
   !finalOutput.includes('Saved Output 1') &&
   !finalOutput.includes('BLE test1'),
   'One CORE-backed editor must retain all local zone tools without duplicate cards');
@@ -1434,7 +1434,7 @@ assert(model.includes('wholeNumber(z.opt("length"), 0, 10000)') &&
   finalOutput.includes('.put("pixels",0)') &&
   finalOutput.includes('mutableStateOf(outputDrafts[index] ?: outputs[index]?.toString() ?: JSONObject()') &&
   finalOutput.includes('SideEffect { layoutDraftZoneCounts[index] = zones.length() }') &&
-  finalOutput.includes('if(ble.lastConfirmedPanelSnapshot(index)==null)') &&
+  finalOutput.includes('if(editorLayout==null)') &&
   finalOutput.includes('if (zones.length() < 8) Pill("+ Add zone", t)') &&
   bleSource.includes('Arrays.equals(panelSaveWire,snapshot.wire)'),
   'Zero LED drafts must stay inert; saved CORE state still requires readback');
@@ -1661,9 +1661,9 @@ assert(queuedSave &&
   queuedSave.includes('panelGeometryPlanTarget!=null||panelGeometryQueuedTarget!=null') &&
   queuedSave.includes('GeometryTransactionManager.State.UPDATE_PENDING') &&
   queuedSave.includes('GeometryTransactionManager.sameLiveGeometry(acknowledged,upload)') &&
-  queuedSave.includes('ble.savePanelV4(lane,requested)') &&
+  queuedSave.includes('ble.savePanelV4(lane,requested,expected)') &&
   queuedSave.indexOf('GeometryTransactionManager.sameLiveGeometry(acknowledged,upload)') <
-    queuedSave.indexOf('ble.savePanelV4(lane,requested)') &&
+    queuedSave.indexOf('ble.savePanelV4(lane,requested,expected)') &&
   queuedSave.includes('panelSaveSubmittedDrafts[lane]=requested') &&
   queuedSave.includes('panelSaveQueuedLane=-1') &&
   queuedSave.includes('queuedSaveTimedOut(lane,"durable Save transport admission")') &&
@@ -1709,7 +1709,7 @@ assert(forcedIdleRead &&
   queuedSave.includes('IdleSaveRecovery.Action.WAIT -> return') &&
   queuedSave.includes('endQueuedSaveWithoutWrite(lane,"layout reread blocked: "+detail,layoutReadError(readLane))') &&
   queuedSave.includes('if(recovery!=null&&panelBeginRereadLane<0&&!idleMatches)') &&
-  queuedSave.indexOf('recovery.evaluate(')<queuedSave.indexOf('ble.savePanelV4(lane,requested)'),
+  queuedSave.indexOf('recovery.evaluate(')<queuedSave.indexOf('ble.savePanelV4(lane,requested,expected)'),
   'Fresh but inconsistent idle telemetry must be reread once before any durable write; persistent mismatch fails closed');
 const p0StaleStatus=bleSource.split('private void panelStatusRead(')[1]
   ?.split('private void panelBeginReconciliation(')[0];

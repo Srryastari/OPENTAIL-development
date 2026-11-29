@@ -169,6 +169,10 @@ final class PanelPreviewProtocol {
             crc16=h.crc16;pending=h.pending;persistent=h.persistent;
             wire=Arrays.copyOf(bytes,bytes.length);
         }
+        boolean sameSavedLayout(LaneSnapshot other) {
+            return other!=null&&lane==other.lane&&activeRevision==other.activeRevision&&
+                Arrays.equals(wire,other.wire);
+        }
     }
 
     static final class MapRange {

@@ -164,8 +164,14 @@ assert(hardwareBlock.includes('fun adjustZone(') &&
        compose.includes('queuePanelGeometryDraftUpdate()'),
        'Live hardware draft cursor/total and shared volatile preview must recompute with each slider gesture without duplicate UI.');
 assert(hardwareBlock.includes('panelSaveQueuedLane=index') &&
-       compose.includes('ble.savePanelV4(lane,requested)') &&
-       hardwareBlock.includes('PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)') &&
+       compose.includes('ble.savePanelV4(lane,requested,expected)') &&
+       hardwareBlock.includes('PanelV4DraftCodec.encode(index,frozen,saved)') &&
+       hardwareBlock.includes('val saved=editorLayout ?: return@Pill') &&
+       hardwareBlock.includes('panelSaveDraftBase=saved') &&
+       hardwareBlock.includes('outputCountText.toIntOrNull()!=frozen.getInt("pixels")') &&
+       compose.includes('if(!snapshot.sameSavedLayout(expected))') &&
+       ble.includes('!base.sameSavedLayout(expected)') &&
+       !hardwareBlock.includes('throw IllegalStateException("Waiting for the controller layout")') &&
        hardwareBlock.includes('savingOutput.intValue=index') &&
        hardwareBlock.includes('if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())') &&
        !hardwareBlock.includes('Caption("Saving…') &&

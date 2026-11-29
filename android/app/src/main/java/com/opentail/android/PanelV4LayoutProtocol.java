@@ -17,7 +17,28 @@ final class PanelV4LayoutProtocol {
     static final int RESET_REQUEST_BYTES = 6;
     static final int RESET_CONFIRM_BYTES = 10;
 
+    static final int WIDE_CHUNKS_FLAG = 0x20;
+    static final int LEGACY_CHUNK = 15;
+    static final int MAX_CHUNK = 224;
+
     private PanelV4LayoutProtocol() {}
+
+    static int chunkLimit(int flags,int mtu) {
+        if((flags&WIDE_CHUNKS_FLAG)==0||mtu<=23)return LEGACY_CHUNK;
+        // One ATT write header (3 bytes) plus the layout offset header (5).
+        return Math.min(MAX_CHUNK,mtu-8);
+    }
+
+    static byte[] readChunk(int lane,int offset,int limit) {
+        lane(lane);
+        if(offset<0||offset>=MAP_BYTES||limit<LEGACY_CHUNK||limit>MAX_CHUNK)
+            throw new IllegalArgumentException("Invalid layout read offset or length");
+        byte[] packet={3,2,(byte)lane,(byte)offset,(byte)(offset>>>8)};
+        if(limit==LEGACY_CHUNK)return packet;
+        packet=Arrays.copyOf(packet,6);
+        packet[5]=(byte)limit;
+        return packet;
+    }
 
     private static void lane(int lane) {
         if(lane < 0 || lane > 1) throw new IllegalArgumentException("Invalid Panel output lane");
@@ -35,12 +56,14 @@ final class PanelV4LayoutProtocol {
             (byte)crc,(byte)(crc>>>8),(byte)baseRevision,(byte)(baseRevision>>>8)};
     }
 
-    /** Firmware Panel CFG opcode 4: exactly one 1..15 byte chunk. */
-    static byte[] saveChunk(int lane,byte[] wire,int offset) {
+    /** Upload one contiguous fragment of the revision-bound layout. */
+    static byte[] saveChunk(int lane,byte[] wire,int offset,int limit) {
         lane(lane);validateWireLane(lane,wire);
         if(offset<0||offset>=MAP_BYTES)
             throw new IllegalArgumentException("Invalid Panel upload offset");
-        int count=Math.min(15,MAP_BYTES-offset);
+        if(limit<LEGACY_CHUNK||limit>MAX_CHUNK)
+            throw new IllegalArgumentException("Invalid layout chunk limit");
+        int count=Math.min(limit,MAP_BYTES-offset);
         byte[] packet=new byte[5+count];
         packet[0]=3;packet[1]=4;packet[2]=(byte)lane;
         packet[3]=(byte)offset;packet[4]=(byte)(offset>>>8);

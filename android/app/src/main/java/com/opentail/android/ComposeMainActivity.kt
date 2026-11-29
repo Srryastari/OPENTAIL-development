@@ -92,6 +92,9 @@ class ComposeMainActivity : ComponentActivity() {
     private val coreTriggerMapping = mutableStateOf<NativeTriggerMappingCodec.Snapshot?>(null)
     private val foundDevices = mutableStateMapOf<String, String>()
     private val outputs = mutableStateMapOf<Int, JSONObject>()
+    // Snapshot behind the visible editor. BLE separately tracks whether a fresh
+    // read is required before the controller can accept a write.
+    private val outputLayouts = mutableStateMapOf<Int, PanelPreviewProtocol.LaneSnapshot>()
     // Editing drafts are retained across GATT disconnects and navigation;
     // only verified controller readback is allowed to replace them.
     private val outputDrafts = mutableStateMapOf<Int, String>()
@@ -133,6 +136,8 @@ class ComposeMainActivity : ComponentActivity() {
     // No intermediate persistent preview COMMIT or manual Reload.
     private var panelSaveQueuedLane = -1
     private var panelSaveQueuedDraft: String? = null
+    private var panelSaveDraftBase: PanelPreviewProtocol.LaneSnapshot? = null
+    private var panelSaveTapMs = 0L
     private var panelSaveQueuedStartedMs = 0L
     private var panelSaveLastStep = ""
     private var panelIdleSaveRecovery: GeometryTransactionManager.IdleSaveRecovery? = null
@@ -505,6 +510,9 @@ class ComposeMainActivity : ComponentActivity() {
                 supportedIds.value = emptySet() // never reuse another CORE's FX capability list
                 coreTriggerMapping.value = null // never reuse another controller's physical input mapping
                 outputs.clear() // controller readback is no longer trusted; keep unsaved outputDrafts
+                outputLayouts.clear()
+                panelSaveDraftBase=null
+                panelSaveTapMs=0L
                 if (savingOutput.intValue >= 0)
                     outputMessage.value = if(panelSaveSubmittedDrafts.containsKey(savingOutput.intValue))
                         "Connection lost. Reconnect to check whether your layout was saved."
@@ -553,6 +561,7 @@ class ComposeMainActivity : ComponentActivity() {
                     runCatching { PanelV4DraftCodec.fromSnapshot(snapshot) }
                         .onSuccess { confirmed ->
                             val lane=snapshot.lane
+                            outputLayouts[lane]=snapshot
                             outputs[lane]=JSONObject(confirmed.toString())
                             outputLoadStatus[lane]="ready"
                             if(outputDirty[lane]!=true) {
@@ -654,7 +663,7 @@ class ComposeMainActivity : ComponentActivity() {
                 val response = JSONObject(raw)
                 outputMessage.value = response.optString("message", "CORE output result")
                 val index = response.optInt("index", -1)
-                val completedSave = index == savingOutput.intValue
+                val completedSave = index == savingOutput.intValue && response.optBoolean("panelResult")
                 val submittedDraft = panelSaveSubmittedDrafts[index]
                 val ownerEditedAfterSave = submittedDraft!=null &&
                     outputDrafts[index]!=submittedDraft
@@ -662,6 +671,11 @@ class ComposeMainActivity : ComponentActivity() {
                     outputLoadStatus[index] = if(response.optBoolean("ok")) "ready" else "error"
                 if (completedSave) {
                     // Only byte-identical readback is durable confirmation.
+                    if(submittedDraft!=null && panelSaveTapMs>0L) {
+                        val elapsed=SystemClock.elapsedRealtime()-panelSaveTapMs
+                        Log.i("OpenTailPanelSave","lane="+index+" confirmed="+response.optBoolean("ok")+" tap_to_result_ms="+elapsed)
+                    }
+                    panelSaveTapMs=0L
                     savingOutput.intValue = -1
                     panelSaveSubmittedDrafts.remove(index)
                 }
@@ -2439,6 +2453,8 @@ class ComposeMainActivity : ComponentActivity() {
         panelSaveQueuedStartedMs=0L
         panelIdleSaveRecovery=null
         savingOutput.intValue=-1
+        panelSaveDraftBase=null
+        panelSaveTapMs=0L
         tracePanelSave(lane,"BLOCKED "+reason)
         outputMessage.value=message ?: "Couldn't save. Your edits are still here."
     }
@@ -2546,6 +2562,12 @@ class ComposeMainActivity : ComponentActivity() {
             queuedSaveTimedOut(lane,"O"+(lane+1)+" authoritative snapshot stale")
             return
         }
+        val expected=panelSaveDraftBase
+        if(!snapshot.sameSavedLayout(expected)) {
+            endQueuedSaveWithoutWrite(lane,"saved layout changed since tap",
+                "The controller layout changed. Your edits are still here. Review them before saving.")
+            return
+        }
         val upload=runCatching {
             GeometryTransactionManager.fromV4SaveCandidate(
                 lane,PanelV4DraftCodec.encode(lane,JSONObject(requested),snapshot))
@@ -2618,12 +2640,13 @@ class ComposeMainActivity : ComponentActivity() {
             queuedSaveTimedOut(lane,"requested live geometry not yet accepted")
             return
         }
-        if(!ble.savePanelV4(lane,requested)) {
+        if(!ble.savePanelV4(lane,requested,expected)) {
             queuedSaveTimedOut(lane,"durable Save transport admission")
             return
         }
         tracePanelSave(lane,"durable Save submitted once; awaiting authoritative readback")
         panelSaveSubmittedDrafts[lane]=requested
+        panelSaveDraftBase=null
         panelSaveQueuedLane=-1
         panelSaveQueuedDraft=null
         panelSaveQueuedStartedMs=0L
@@ -3427,27 +3450,26 @@ class ComposeMainActivity : ComponentActivity() {
         val outputLimit = PanelV4DraftCodec.MAX_LEDS
         val index = captureOutput.intValue
         val outputToolsOpen=layoutAdvancedOpen.value
-        var autoReadStarted by remember(index) { mutableStateOf(false) }
         var choosingOutput by remember { mutableStateOf(false) }
-        // Read the selected output automatically after BLE authorization.
-        // Never overwrite an unsaved draft or start a second ATT transaction.
-        LaunchedEffect(index, bleMessage.value, outputs[index]) {
-            if(!ble.canConfigure()) {
-                autoReadStarted=false
-                return@LaunchedEffect
-            }
-            if(outputs[index]==null && !autoReadStarted) {
-                repeat(12) {
-                    if(!ble.canConfigure()) return@LaunchedEffect
+        val authorized=remember(bleMessage.value) { ble.canConfigure() }
+        val editorLayout=outputLayouts[index]
+        LaunchedEffect(index,authorized,editorLayout!=null) {
+            if(!authorized||editorLayout!=null)return@LaunchedEffect
+            val deadline=SystemClock.elapsedRealtime()+20_000L
+            var reads=0
+            while(ble.canConfigure() && outputLayouts[index]==null &&
+                SystemClock.elapsedRealtime()<deadline) {
+                if(ble.canReadPanelPreview() && !ble.panelSnapshotPending(index) &&
+                    ble.lastConfirmedPanelSnapshot(index)==null) {
+                    if(reads>=2)break
                     if(ble.readPanelLaneSnapshot(index)) {
-                        autoReadStarted=true
+                        reads++
                         outputLoadStatus[index]="loading"
-                        return@LaunchedEffect
                     }
-                    delay(300)
                 }
-                outputLoadStatus[index]="busy"
+                delay(250)
             }
+            if(outputLayouts[index]==null)outputLoadStatus[index]="busy"
         }
         fun outputTab(which:Int):String {
             // Selection identifies the SAVED controller lane. An unsaved local
@@ -3807,9 +3829,12 @@ class ComposeMainActivity : ComponentActivity() {
             // diagnostics and every zone editor. Never claim success pre-readback.
             var validationError=""
             val valid=try {
-                val authoritative=ble.lastConfirmedPanelSnapshot(index)
+                val authoritative=editorLayout
                 if(authoritative==null)false
-                else { PanelV4DraftCodec.encode(index,draft,authoritative);true }
+                else if(outputCountText.toIntOrNull()!=pixelCount) {
+                    validationError="Apply a valid LED count before saving."
+                    false
+                } else { PanelV4DraftCodec.encode(index,draft,authoritative);true }
             } catch(ex:Exception) {
                 validationError=ex.message ?: "Invalid output configuration"
                 false
@@ -3827,9 +3852,13 @@ class ComposeMainActivity : ComponentActivity() {
                         return@Pill
                     }
                     try {
-                        val saved=ble.lastConfirmedPanelSnapshot(index)
-                            ?: throw IllegalStateException("Waiting for the controller layout")
-                        PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)
+                        val saved=editorLayout ?: return@Pill
+                        val frozen=JSONObject(draftText)
+                        if(outputCountText.toIntOrNull()!=frozen.getInt("pixels")) {
+                            outputMessage.value="Apply a valid LED count before saving."
+                            return@Pill
+                        }
+                        PanelV4DraftCodec.encode(index,frozen,saved)
                         if(!ble.canConfigure()) outputMessage.value="Not authorized"
                         else {
                             // Freeze this owner's Save request. UPDATE ACKs
@@ -3838,7 +3867,9 @@ class ComposeMainActivity : ComponentActivity() {
                             savingOutput.intValue=index
                             panelSaveQueuedLane=index
                             panelSaveQueuedDraft=draftText
+                            panelSaveDraftBase=saved
                             panelSaveQueuedStartedMs=SystemClock.elapsedRealtime()
+                            panelSaveTapMs=panelSaveQueuedStartedMs
                             panelSaveLastStep=""
                             panelIdleSaveRecovery=null
                             panelBeginRereadLane=-1
@@ -3852,8 +3883,8 @@ class ComposeMainActivity : ComponentActivity() {
                     }
                 }
                 Caption(if(!valid) {
-                    if(ble.lastConfirmedPanelSnapshot(index)==null)
-                        "Reading layout…"
+                    if(editorLayout==null)
+                        if(outputLoadStatus[index]=="busy") "Couldn't read the layout. Reconnect to try again." else "Reading layout…"
                     else validationError
                 } else if(outputs[index]==null) "Loading controller…" else
                     if(outputDirty[index]==true) "Unsaved" else "Controller confirmed",t)

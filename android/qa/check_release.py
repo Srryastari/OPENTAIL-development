@@ -73,8 +73,8 @@ check("Continuous controller playback is capability-gated with explicit Home STO
 check("Native effects manifest is explicitly 140 IDs",
       len(re.findall(r'new Effect\(\d+, "', effect)) == 140)
 check("Active Compose output save uses authenticated BLE revision/readback path",
-      'ble.savePanelV4(lane,requested)' in compose and
-      'PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)' in compose and
+      'ble.savePanelV4(lane,requested,expected)' in compose and
+      'PanelV4DraftCodec.encode(index,frozen,saved)' in compose and
       all(k in ble for k in ("panelSaveBusy", "PanelV4LayoutProtocol.beginSave", "panelSaveRead(",
                              "Arrays.equals(panelSaveWire,snapshot.wire)", "panelSaveFinish(true")))
 check("Native source and verified project regression tests pass",
@@ -110,7 +110,7 @@ check("Compose authoring preserves zone offsets and separate BLE confirmation",
           ("previewZoneOffsets(id, n)", "project.editZone(",
            "project.assignMany(", "project.setSequence(", "project.importJson(",
            "project.exportJson()", "ble.canControl()", "supportedIds.value",
-           "previewCurrentEffect()", "PanelV4DraftCodec.encode(index,JSONObject(draftText),saved)",
+           "previewCurrentEffect()", "PanelV4DraftCodec.encode(index,frozen,saved)",
            "ble.savePanelV4(", "draftText = updated.toString()",
            "val updated = JSONObject(draftText)",
            "project.previewZoneOffsets(", "AlertDialog(containerColor=t.surface,"))
@@ -124,7 +124,7 @@ check("Compose has independent drafts with automatic live preview and no prematu
           "panelSaveSubmittedDrafts[lane]=requested",
           "if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())",
           'Pill(if (savingOutput.intValue == index) "Saving…" else "Save"'))
-      and 'ble.savePanelV4(lane,requested)' in compose
+      and 'ble.savePanelV4(lane,requested,expected)' in compose
       and 'ble.readPanelLaneSnapshot(index)' in compose
       and 'outputDirty[index] = true' in compose
       and '(!ownerEditedAfterSave && completedSave)' in compose)
