@@ -118,6 +118,8 @@ static uint8_t panel_upload[OT_PZ_MAX_WIRE_BYTES];
 static bool panel_received[OT_PZ_MAX_WIRE_BYTES];
 static uint16_t panel_upload_crc=0,panel_upload_revision=0;
 static uint8_t panel_read_index=255,panel_upload_index=255;
+/* Single active, authenticated v4 upload; timings are diagnostics only. */
+static int64_t panel_upload_started_us=0;
 typedef enum {
     OT_PZ_TX_IDLE=0,OT_PZ_TX_ACTIVE=1,OT_PZ_TX_COMMITTING=2,
     OT_PZ_TX_COMMITTED=3,OT_PZ_TX_CANCELLED=4,OT_PZ_TX_EXPIRED=5,
@@ -601,6 +603,9 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
             panel_upload_crc=(uint16_t)(packet[5]|((uint16_t)packet[6]<<8));
             panel_upload_revision=revision;
             panel_upload_index=lane;
+            panel_upload_started_us=esp_timer_get_time();
+            ESP_LOGI(TAG,"BLE_PANEL_UPLOAD_BEGIN lane=%u revision=%u bytes=%u",
+                (unsigned)(lane+1u),(unsigned)revision,(unsigned)length);
             memset(panel_upload,0,sizeof(panel_upload));
             memset(panel_received,0,sizeof(panel_received));break;
         }
@@ -643,7 +648,15 @@ static int panel_cfg_write(uint16_t conn,uint16_t handle,
             if(!ot_pz_wire_decode(panel_upload,lane,&output)){
                 panel_ack(opcode,lane,7u);panel_upload_index=255;break;
             }
+            const int64_t stage_started_us=esp_timer_get_time();
+            ESP_LOGI(TAG,"BLE_PANEL_UPLOAD_COMPLETE lane=%u revision=%u elapsed_ms=%lu",
+                (unsigned)(lane+1u),(unsigned)panel_upload_revision,
+                (unsigned long)((stage_started_us-panel_upload_started_us)/1000LL));
             const int save_rc=ot_ble_panel_save(lane,&output,panel_upload_revision);
+            ESP_LOGI(TAG,"BLE_PANEL_SAVE_RESULT lane=%u revision=%u rc=%d ack=%u elapsed_ms=%lu",
+                (unsigned)(lane+1u),(unsigned)panel_upload_revision,save_rc,
+                (unsigned)panel_save_status(save_rc),
+                (unsigned long)((esp_timer_get_time()-stage_started_us)/1000LL));
             panel_ack(opcode,lane,panel_save_status(save_rc));
             if(save_rc==0&&panel_preview_tx.active&&panel_preview_tx.lane==lane){
                 /* Exact no-op leaves the revision unchanged. A metadata-only

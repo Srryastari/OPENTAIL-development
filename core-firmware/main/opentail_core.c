@@ -1678,13 +1678,16 @@ int ot_ble_panel_save(uint8_t lane,const ot_pz_output_t *next,uint16_t base_revi
     portEXIT_CRITICAL(&state_lock);
     xSemaphoreTake(pz_save_done,portMAX_DELAY);
     const bool saved=pz_save_result;
+    /* A failed worker operation can take longer than a preview lease. Start
+     * reconciliation grace at completion, not at the pre-Save timestamp. */
+    const uint32_t save_completed_ms=(uint32_t)(esp_timer_get_time()/1000LL);
     if(live_match){
         portENTER_CRITICAL(&state_lock);
         if(!saved){
             /* Failed/uncertain NVS outcome is never silently retried. Keep
              * the previously accepted preview available for reconciliation. */
             pz_preview[lane].committing=false;
-            pz_preview[lane].expires_ms=now_ms+OT_PZ_PREVIEW_LEASE_MS;
+            pz_preview[lane].expires_ms=save_completed_ms+OT_PZ_PREVIEW_LEASE_MS;
         }
         /* On success keep the preview rendered until pz_promote() publishes
          * the confirmed active revision and retires it atomically. */
