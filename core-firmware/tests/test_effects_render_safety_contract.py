@@ -166,8 +166,16 @@ assert "old_zone_id[old_z]==zone_cfg->id" in render
 assert "old_panel_id[old_z]==zone_cfg->panel_id" in render
 assert "const uint8_t old_z=prior_pixel_zone_map[ch][px];" in render
 assert "fx_zone_scratch[logical]=fx_frame[ch][px];" in render
-reset_pos=render.index("ot_effects_1d_reset(&fx_state[ch][z],")
-assert render.index("if(same_identity)") < reset_pos
+# Zero geometry explicitly retires that lane's prior state; this must
+# not be confused with the nonzero-lane stable-identity migration branch.
+zero_lane=render.split("if(render_pixels[ch]==0u){",1)[1].split("const ot_om_output_t *output",1)[0]
+assert "if(prior_fx_active[ch][z])ot_effects_1d_reset(&fx_state[ch][z],0u);" in zero_lane
+assert "prior_fx_active[ch][z]=false;" in zero_lane and "continue;" in zero_lane
+identity=render.split("const bool same_identity=prior_index>=0;",1)[1].split("memset(fx_zone_scratch",1)[0]
+ordered(identity,["if(active&&len<=OT_PZ_MAX_PIXELS){","if(same_identity){",
+    "ot_effects_1d_move_state(&fx_state[ch][z],","&prior_fx_state[prior_index]);",
+    "}else{","ot_effects_1d_reset(&fx_state[ch][z],"])
+assert render.index("if(render_pixels[ch]==0u){") < render.index("const bool same_identity=prior_index>=0;")
 prior_map_copy=render.index("memcpy(prior_pixel_zone_map[ch],pixel_zone_map[ch],")
 assert prior_map_copy > render.index("if(frame_captured[ch])ot_frame_snapshot_complete(true);")
 print("PASS: corrected #49 Effects frame ownership, palette -> FX -> overlays -> OEM override -> logical RGB -> wire; physical colors bypass gamma, show/STOP and zone guards (source contract)")
