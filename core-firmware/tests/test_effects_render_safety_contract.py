@@ -109,7 +109,9 @@ pixel_start=render.index("for(unsigned px=0;px<render_pixels[ch];++px)",frame_st
 pixel_end=render.index("led_strip_refresh_async(strip[ch])",pixel_start)
 pixel=render[pixel_start:pixel_end]
 ordered(pixel,[
-    "bool trigger_here=false;",
+    "bool trigger_here=commissioning_owned[ch];",
+    "if(trigger_here)c=commissioning_color[ch];",
+    "if(zone>=0&&role!=OT_PZ_ROLE_UNASSIGNED&&role!=OT_OM_OFF){",
     "ot_om_trigger_overlay(",
     "if(!trigger_here){",
     "if(decorated)c=ot_om_calibrate(c,output);",
@@ -118,6 +120,20 @@ ordered(pixel,[
     "ot_om_swizzle(",
     "led_strip_set_pixel("
 ])
+# Commissioning fallback is computed from raw physical inputs only for a
+# zero-count lane. No decorative ownership or inferred roles on configured gaps.
+commissioning=render[render.index("ot_rgb_t commissioning_color["):render.index("ot_pz_build_pixel_map(&local_panel[ch]")]
+ordered(commissioning,[
+    "bool commissioning_owned[OT_CHAIN_COUNT]={false};",
+    "if(local_panel[ch].active_pixels==0u){",
+    "commissioning_color[ch]=ot_pz_fallback_color(ch,physical,255u);",
+    "commissioning_owned[ch]=commissioning_color[ch].r||",
+    "commissioning_color[ch].g||commissioning_color[ch].b;",
+    "}",
+    "render_pixels[ch]=ot_pz_render_extent(local_panel[ch].active_pixels,"
+])
+assert render.count("ot_pz_fallback_color(")==1
+ordered(pixel,["if(!trigger_here){","ot_pz_diag_render(","if(!trigger_here&&!diagnostic_here&&zone>=0){","if(decorated)c=ot_om_calibrate(c,output);"])
 assert pixel.count("ot_om_calibrate(")==1
 assert pixel.count("ot_om_trigger_overlay(")==1
 assert pixel.count("ot_frame_snapshot_pixel(")==1
