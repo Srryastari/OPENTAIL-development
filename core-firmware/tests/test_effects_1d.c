@@ -4,7 +4,69 @@
 #include <string.h>
 #include "effects_1d.h"
 #include "wled_1d.h"
+/* P0 palette audit: changing a supported palette on an already-running
+ * source renderer must affect RGB without replacing/resetting the effect.
+ * Identical seeded controls continue at the same timestamps. Audio-dependent
+ * Rocktaves receives a measured-input fixture, never invented in runtime. */
+static void test_live_palette_response(void){
+  uint16_t ids[160]={0};
+  const size_t count=ot_effects_1d_supported_ids(ids,160u);
+  const ot_wled_audio_peak_t audio={440.0f,1900.0f};
+  ot_wled_palette16_t warm={0},cool={0};
+  for(size_t i=0;i<16u;i++){
+    warm.entries[i]=(ot_wled_rgb_t){255u,0u,0u};
+    cool.entries[i]=(ot_wled_rgb_t){0u,0u,255u};
+  }
+  unsigned supported=0,unsupported=0;
+  for(size_t id=0;id<count;id++){
+    ot_wled_fx_metadata_t meta={0};
+    assert(ot_effects_1d_metadata(ids[id],&meta));
+    if(ids[id]==OT_FX_EMBERS)continue; /* separately constrained to 2..4 */
+    if(!meta.supports_palette){
+      ot_effects_1d_state_t state={0};
+      ot_wled_rgb_t pixels[3]={0};
+      ot_wled_fx_config_t bad={.effect_id=ids[id],.brightness=255u,
+          .palette_id=6u,.frame_time_ms=23u};
+      assert(!ot_effects_1d_render(&bad,&state,0u,pixels,3u));
+      unsupported++;continue;
+    }
+    supported++;
+    for(unsigned type=0;type<5u;type++){
+      ot_effects_1d_state_t a={0},b={0};
+      ot_wled_rgb_t pa[71]={0},pb[71]={0};
+      /* Built-in, editable, random snapshot, first/last custom IDs. */
+      const uint8_t old_id=(uint8_t[]){6u,2u,1u,73u,200u}[type];
+      const uint8_t new_id=(uint8_t[]){11u,3u,1u,73u,200u}[type];
+      ot_wled_fx_config_t ca={.effect_id=ids[id],.speed=127u,.intensity=200u,
+          .brightness=255u,.palette_id=old_id,.frame_time_ms=23u,
+          .foreground={255u,0u,0u},.background={0u,0u,255u},
+          .audio_peak=ids[id]==OT_WLED_ROCKTAVES?&audio:NULL,
+          .resolved_palette=type>=2u?&warm:NULL};
+      ot_wled_fx_config_t cb=ca;
+      bool changed=false;
+      for(unsigned f=0;f<128u;f++){
+        const uint32_t now=f*23u;
+        if(f==24u){cb.palette_id=new_id;
+          if(type>=2u)cb.resolved_palette=&cool;}
+        const uint32_t calls=b.wled.call;
+        assert(ot_effects_1d_render(&ca,&a,now,pa,71u));
+        assert(ot_effects_1d_render(&cb,&b,now,pb,71u));
+        assert(b.wled.call==calls+1u);
+        if(f<24u)assert(memcmp(pa,pb,sizeof(pa))==0);
+        else if(memcmp(pa,pb,sizeof(pa)))changed=true;
+      }
+      if(!changed)fprintf(stderr,"P0 palette no RGB response: effect=%u category=%u\\n",
+                            (unsigned)ids[id],type);
+      assert(changed);
+      ot_effects_1d_reset(&a,1u);ot_effects_1d_reset(&b,1u);
+    }
+  }
+  assert(supported==16u && unsupported==123u && count==140u);
+  puts("PASS palette live RGB response: 16 source modes x 5 palette categories; 123 non-palette modes reject nondefault; Embers limited contract tested separately");
+}
+
 int main(void){
+  test_live_palette_response();
   uint16_t ids[160]={0};
   size_t total=ot_effects_1d_supported_ids(ids,160);
   assert(total==ot_wled_1d_count()+20u);
