@@ -6357,8 +6357,14 @@ int main() {
                               fx.id==24u || fx.id==26u) && speed==255u) ||
                             ((fx.id==29u || fx.id==30u) && color_case==1u) ||
                             fx.id==116u || fx.id==68u;
+                        /* Owner-approved IDs 87/103 use a length-aware,
+                         * 80ms sparkle hold. Keep exact upstream background
+                         * comparison at intensity zero and all unrelated
+                         * modes; nonzero sparkle policy is independently
+                         * tested over every slider value in test_wled_fx_compat.c. */
+                        const bool glitter_delta=(fx.id==87u||fx.id==103u)&&intensity!=0u;
                         for(size_t i=0;i<count;i++) {
-                            if(!issue99_delta &&
+                            if(!issue99_delta && !glitter_delta &&
                                pack(actual[i])!=(seg.pixels[i]&0xffffffu) &&
                                !mismatch_reported) {
                                 std::fprintf(stderr,
@@ -6433,7 +6439,7 @@ int main() {
                                 mismatch_reported=true;
                                 mismatched_modes++;
                             }
-                            checked++;
+                            if(!issue99_delta && !glitter_delta)checked++;
                         }
                     }
                     }
@@ -6447,8 +6453,8 @@ int main() {
         std::fprintf(stderr,"WLED direct source-parity failed in %u distinct effects; no parity release claim.\n",mismatched_modes);
         return 1;
     }
-    std::printf("WLED source parity unchanged except Issue99 documented speed255 blink/strobe, black chase and TV scene policy cases; those RGB vectors have separate deterministic tests.\n");
-    std::printf("WLED source-golden gate passed: %u compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 visual-policy deviations; see Issue99 frame goldens\n",
+    std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved nonzero-intensity Glitter/Solid Glitter flash policy; separate deterministic regressions cover these departures.\n");
+    std::printf("WLED source-golden gate passed: %u compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
                 checked,sizeof(refs)/sizeof(refs[0]));
     return 0;
 }
