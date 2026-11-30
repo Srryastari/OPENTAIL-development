@@ -158,6 +158,10 @@ internal fun ApprovedWledEffectsEditor(
     // An immutable fixed WLED palette (0, 6..72), random or custom preset
     // must never receive Main/Set Color recoloring through this editor.
     val allowColorSlots = def != null && (!def.palette || NativePaletteEngine.usesEditableColorSlots(paletteId))
+    // Glitter has a separate sparkle color even on immutable palettes.
+    val editableRoles=def?.roles.orEmpty().filter { r ->
+        allowColorSlots || (currentId==87 && r.slot==2)
+    }
     fun intSetting(key:String,default:Int):Int {
         @Suppress("UNUSED_VARIABLE") val observe = stateRevision
         return readSetting?.invoke(key,default)
@@ -210,7 +214,7 @@ internal fun ApprovedWledEffectsEditor(
                     Text(if(def?.palette==true)"Palette" else "Effect colors",
                         fontSize=11.sp,color=subtle)
                 }
-                def?.roles?.takeIf { allowColorSlots }?.forEach { r ->
+                editableRoles.forEach { r ->
                     ColorChip(r.label,colorSetting(r.slot)) {
                         role=r.slot
                         sheet="colors"
@@ -278,7 +282,7 @@ internal fun ApprovedWledEffectsEditor(
             if(livePaletteChoices && !BleFxPalettePolicy.isWireCandidate(currentId,paletteId))
                 Text("Previous palette is unsupported. Choose Default or an available palette.",color=subtle,fontSize=11.sp)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
-                def?.roles?.takeIf { allowColorSlots }?.forEach { r ->
+                editableRoles.forEach { r ->
                     ColorChip(r.label,colorSetting(r.slot)){role=r.slot;sheet="colors"}
                     Spacer(Modifier.width(4.dp))
                 }
@@ -318,9 +322,9 @@ internal fun ApprovedWledEffectsEditor(
                     inner()
                 }})
         }
-        "colors" -> if (allowColorSlots) EditorSheet(title="Select colors",onClose={sheet=""}){
+        "colors" -> if (editableRoles.any { it.slot==role }) EditorSheet(title="Select colors",onClose={sheet=""}){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
-                def?.roles?.takeIf { allowColorSlots }?.forEach { r ->
+                editableRoles.forEach { r ->
                     ColorChip(r.label,colorSetting(r.slot)){role=r.slot}
                     Spacer(Modifier.width(4.dp))
                 }

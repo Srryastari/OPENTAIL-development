@@ -344,7 +344,8 @@ assert(palettes.includes('fun usesEditableColorSlots(id: Int): Boolean = id in 2
        palettes.includes('fun isImmutableFixedGradient(id: Int): Boolean') &&
        palettes.includes('if (fixedPalette)') &&
        approved.includes('val allowColorSlots = def != null') &&
-       approved.includes('takeIf { allowColorSlots }'),
+       approved.includes('allowColorSlots || (currentId==87 && r.slot==2)') &&
+       approved.includes('editableRoles.any { it.slot==role }'),
        'Immutable WLED source gradient must never inherit Main/Set Color');
 
 assert(events.includes('listOf("Startup", "Shutdown")') &&
