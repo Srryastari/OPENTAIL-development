@@ -1857,7 +1857,8 @@ static void glitter_flash(const ot_wled_fx_config_t *cfg,
                           const ot_wled_fx_state_t *state,uint32_t now,
                           ot_wled_rgb_t *pixels,size_t count) {
     if(!count||!cfg->intensity)return;
-    const uint32_t seed=glitter_hash(state->rng_state^(now/80u)^0x87a103u);
+    const uint32_t rng=state->rng_state?state->rng_state:0x73A11C5Du;
+    const uint32_t seed=glitter_hash(rng^(now/80u)^0x87a103u);
     const size_t cap=(count+7u)/8u;
     const uint32_t wanted=(uint32_t)cap*cfg->intensity;
     size_t active=wanted/255u;
