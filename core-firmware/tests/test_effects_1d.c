@@ -37,7 +37,7 @@ static void test_live_palette_response(void){
       /* Built-in, editable, random snapshot, first/last custom IDs. */
       const uint8_t old_id=(uint8_t[]){6u,2u,1u,73u,200u}[type];
       const uint8_t new_id=(uint8_t[]){11u,3u,1u,73u,200u}[type];
-      ot_wled_fx_config_t ca={.effect_id=ids[id],.speed=127u,.intensity=200u,
+      ot_wled_fx_config_t ca={.effect_id=ids[id],.speed=ids[id]==OT_WLED_SLOW_TRANSITION?0u:127u,.intensity=200u,
           .brightness=255u,.palette_id=old_id,.frame_time_ms=23u,
           .foreground={255u,0u,0u},.background={0u,0u,255u},
           .audio_peak=ids[id]==OT_WLED_ROCKTAVES?&audio:NULL,
@@ -61,8 +61,52 @@ static void test_live_palette_response(void){
       ot_effects_1d_reset(&a,1u);ot_effects_1d_reset(&b,1u);
     }
   }
-  assert(supported==16u && unsupported==123u && count==140u);
-  puts("PASS palette live RGB response: 16 source modes x 5 palette categories; 123 non-palette modes reject nondefault; Embers limited contract tested separately");
+  /* Slow Transition intentionally fades to a new target over its
+   * configured interval (minimum 10 seconds), not an instantaneous
+   * replacement. The speed=0 fixture makes progress observable here.
+   * Embers is the only native recipe with editable palettes; existing
+   * particles retain their color while newly emitted ones use the edit. */
+  {
+    ot_effects_1d_state_t a={0},b={0};
+    ot_wled_rgb_t pa[71]={0},pb[71]={0};
+    ot_effects_1d_reset(&a,123u);ot_effects_1d_reset(&b,123u);
+    ot_wled_fx_config_t ca={.effect_id=OT_FX_EMBERS,.speed=127u,
+        .intensity=255u,.brightness=255u,.palette_id=2u,
+        .frame_time_ms=23u,.foreground={255u,0u,0u},.background={0u,0u,255u}};
+    ot_wled_fx_config_t cb=ca;
+    bool changed=false;
+    for(unsigned f=0;f<256u;f++){
+      if(f==24u)cb.palette_id=4u;
+      assert(ot_effects_1d_render(&ca,&a,f*23u,pa,71u));
+      assert(ot_effects_1d_render(&cb,&b,f*23u,pb,71u));
+      if(f<24u)assert(memcmp(pa,pb,sizeof(pa))==0);
+      else if(memcmp(pa,pb,sizeof(pa)))changed=true;
+    }
+    assert(changed);
+    ot_effects_1d_reset(&a,1u);ot_effects_1d_reset(&b,1u);
+  }
+  /* Confirm exact default aliases where the approved renderer specifies
+   * a named default instead of its source-owned internal default recipe. */
+  {
+    const uint16_t mode[]={38u,65u,66u,87u,179u,219u};
+    const uint8_t defaults[]={50u,12u,35u,11u,11u,2u};
+    for(size_t i=0;i<sizeof(mode)/sizeof(mode[0]);i++){
+      ot_effects_1d_state_t a={0},b={0};
+      ot_wled_rgb_t pa[71]={0},pb[71]={0};
+      ot_wled_fx_config_t ca={.effect_id=mode[i],.speed=127u,
+          .intensity=200u,.brightness=255u,.frame_time_ms=23u,
+          .foreground={255u,0u,0u},.background={0u,0u,255u}};
+      ot_wled_fx_config_t cb=ca;cb.palette_id=defaults[i];
+      for(unsigned f=0;f<32u;f++){
+        assert(ot_effects_1d_render(&ca,&a,f*23u,pa,71u));
+        assert(ot_effects_1d_render(&cb,&b,f*23u,pb,71u));
+        assert(memcmp(pa,pb,sizeof(pa))==0);
+      }
+      ot_effects_1d_reset(&a,1u);ot_effects_1d_reset(&b,1u);
+    }
+  }
+    assert(supported==16u && unsupported==123u && count==140u);
+  puts("PASS palette live RGB response: 16 source modes x 5 palette categories; 123 non-palette modes reject nondefault; Embers live response, six explicit default aliases");
 }
 
 int main(void){
