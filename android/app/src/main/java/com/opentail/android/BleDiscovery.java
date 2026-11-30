@@ -50,6 +50,10 @@ final class BleDiscovery {
         String message=ShowPlaybackFeedback.describe(packet,phase);
         if(message==null)return;
         Log.i("OT_SHOW_CMD",message); // No tokens, owner keys or credentials.
+        if(packet!=null&&packet.length>=17&&
+           ((packet[1]&255)==10||(packet[1]&255)==11))
+            Log.i("OT_PALETTE","wire effect="+((packet[2]&255)|((packet[3]&255)<<8))+
+                " palette="+(packet[15]&255)+" opcode="+(packet[1]&255)+" phase="+phase);
         ui.post(()->{if(!stopped && showCommandListener!=null)showCommandListener.accept(message);});
     }
     // ESP-IDF NimBLE BLE_UUID128_INIT uses little-endian byte order.

@@ -1549,6 +1549,10 @@ class ComposeMainActivity : ComponentActivity() {
                     selectedId = chosen.takeIf { it >= 0 },
                     effectOptions = NativeEffectCatalog.generalEffects(),
                     prefs = prefs,
+                    livePaletteChoices = !offlinePreview.value && ble.canControl(),
+                    verifiedCustomPaletteId = if(paletteLoadedPresent.value &&
+                        paletteLoadedSlot.intValue in 0..127 &&
+                        paletteLoadedRevision.longValue >= 0L) 200-paletteLoadedSlot.intValue else -1,
                     paletteFor = { id ->
                         val verified = if(paletteLoadedPresent.value &&
                             paletteLoadedSlot.intValue in 0..127 &&
@@ -1625,6 +1629,8 @@ class ComposeMainActivity : ComponentActivity() {
                         if(ShowSelectionGate.isCurrent(id,selectedEffect.intValue)){
                         prefs.edit().putInt("wled.${id}.palette",selected)
                             .putInt("paletteId",selected).apply()
+                        Log.i("OT_PALETTE","selected effect="+id+" palette="+selected+
+                            " offline="+offlinePreview.value)
                         previewCurrentEffect(id)
                         }
                     }

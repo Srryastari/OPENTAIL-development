@@ -133,10 +133,12 @@ internal fun ApprovedWledEffectsEditor(
     scopeKey: String = "show-modes",
     readSetting: ((String,Int)->Int)? = null,
     readColor: ((Int)->Int)? = null,
-    readPalette: (() -> Int)? = null
+    readPalette: (() -> Int)? = null,
+    livePaletteChoices: Boolean = false,
+    verifiedCustomPaletteId: Int = -1
 ) {
     val effect=selectedId?.let { NativeEffectCatalog.byId(it) }
-    val def=effect?.let { ApprovedEditorMetadata.definition(it.name,NativeEffectParameters.forId(it.id)) }
+    val metadata=effect?.let { ApprovedEditorMetadata.definition(it.name,NativeEffectParameters.forId(it.id)) }
     var sheet by remember(scopeKey) { mutableStateOf("") }
     var role by remember(scopeKey) { mutableIntStateOf(0) }
     var paletteSearch by rememberSaveable(scopeKey) { mutableStateOf("") }
@@ -144,8 +146,13 @@ internal fun ApprovedWledEffectsEditor(
     var stateRevision by remember(scopeKey) { mutableIntStateOf(0) }
     val currentId=selectedId ?: 0
     val selectedIsActive=prefs.getInt("effectId",-1)==currentId
+    // SharedPreferences are not Compose State. Observe each palette edit
+    // in this scope, including when no editable color slots are visible.
+    @Suppress("UNUSED_VARIABLE") val observePalette = stateRevision
     val paletteId=readPalette?.invoke() ?: prefs.getInt("wled.${currentId}.palette",
         if(selectedIsActive)prefs.getInt("paletteId",0) else 0)
+    val def=if(livePaletteChoices)metadata?.copy(palette=
+        BleFxPalettePolicy.hasLivePaletteControl(currentId,paletteId)) else metadata
     val stops=paletteFor(paletteId).stops
     // CORE source palette_1d defines editable user colors ONLY for 2..5.
     // An immutable fixed WLED palette (0, 6..72), random or custom preset
@@ -266,6 +273,10 @@ internal fun ApprovedWledEffectsEditor(
             }
         }
         "palettes" -> EditorSheet(title="Select palette",onClose={sheet=""}){
+            if(livePaletteChoices && BleFxPalettePolicy.isWireCandidate(currentId,72))
+                Text("Custom palettes: query or upload a stored CORE slot in Settings.",color=subtle,fontSize=11.sp)
+            if(livePaletteChoices && !BleFxPalettePolicy.isWireCandidate(currentId,paletteId))
+                Text("Previous palette is unsupported. Choose Default or an available palette.",color=subtle,fontSize=11.sp)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End){
                 def?.roles?.takeIf { allowColorSlots }?.forEach { r ->
                     ColorChip(r.label,colorSetting(r.slot)){role=r.slot;sheet="colors"}
@@ -274,8 +285,10 @@ internal fun ApprovedWledEffectsEditor(
             }
             LazyColumn(Modifier.fillMaxWidth().heightIn(max=360.dp)){
                 items((0..NativePaletteEngine.MAX_ID).filter {
-                    paletteFor(it).name.contains(paletteSearch.trim(),true) ||
-                        it.toString()==paletteSearch.trim()
+                    (!livePaletteChoices ||
+                        BleFxPalettePolicy.selectableLive(currentId,it,verifiedCustomPaletteId)) &&
+                        (paletteFor(it).name.contains(paletteSearch.trim(),true) ||
+                        it.toString()==paletteSearch.trim())
                 },key={it}){id->
                     val palette=paletteFor(id)
                     Column(Modifier.fillMaxWidth().padding(vertical=3.dp).height(43.dp)
