@@ -1842,19 +1842,50 @@ static void fx_traffic_light(const ot_wled_fx_config_t *cfg,
         state->step=now;
     }
 }
+/* OpenTail owner-approved visual policy for IDs 87/103 ONLY.
+ * Unlike upstream's single per-frame random flash, hold a deterministic
+ * zone-local set for 80 ms, with a maximum of ceil(length/8) sparkles.
+ * A fractional count is stochastically rounded per epoch, monotonically
+ * with intensity; 0 is off, 255 reaches the exact bounded maximum.
+ * Brightness/color/palette edits do not change the epoch or positions.
+ * No extra allocation, state ABI, frame-rate coupling or global scaling. */
+static uint32_t glitter_hash(uint32_t x) {
+    x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
+    return x;
+}
+static void glitter_flash(const ot_wled_fx_config_t *cfg,
+                          const ot_wled_fx_state_t *state,uint32_t now,
+                          ot_wled_rgb_t *pixels,size_t count) {
+    if(!count||!cfg->intensity)return;
+    const uint32_t seed=glitter_hash(state->rng_state^(now/80u)^0x87a103u);
+    const size_t cap=(count+7u)/8u;
+    const uint32_t wanted=(uint32_t)cap*cfg->intensity;
+    size_t active=wanted/255u;
+    if(seed%255u<wanted%255u)active++;
+    if(!active)return;
+    const ot_wled_rgb_t color=scaled(cfg->tertiary_set?cfg->tertiary:
+        (ot_wled_rgb_t){255u,255u,255u},cfg->brightness);
+    size_t pos=glitter_hash(seed^0x9e3779b9u)%count;
+    /* A coprime stride visits every logical pixel at most once, including
+     * composite and non-power-of-two lengths, with bounded work. */
+    size_t stride=count==1u?1u:1u+glitter_hash(seed^0xa511e9b3u)%(count-1u);
+    while(count>1u) {
+        size_t a=count,b=stride;
+        while(b){const size_t rem=a%b;a=b;b=rem;}
+        if(a==1u)break;
+        if(++stride==count)stride=1u;
+    }
+    for(size_t n=0;n<active;n++){
+        pixels[pos]=color;
+        pos=(pos+stride)%count;
+    }
+}
 static void fx_solid_glitter(const ot_wled_fx_config_t *cfg,
-                              ot_wled_fx_state_t *state,
+                              ot_wled_fx_state_t *state,uint32_t now,
                               ot_wled_rgb_t *pixels,size_t count) {
     const ot_wled_rgb_t bg=scaled(cfg->foreground,cfg->brightness);
-    /* Legacy two-color request used source default white glitter. With
-     * tertiary_set, even explicit RGB 0/0/0 is respected (never lifted). */
-    const ot_wled_rgb_t glitter=scaled(
-        cfg->tertiary_set?cfg->tertiary:(ot_wled_rgb_t){255,255,255},
-        cfg->brightness);
     for(size_t i=0;i<count;i++)pixels[i]=bg;
-    /* FX.cpp glitter_base(): strict intensity > hw_random8 comparison. */
-    if(cfg->intensity>fx_rand8(state,256u))
-        pixels[fx_rand_index(state,count)]=glitter;
+    glitter_flash(cfg,state,now,pixels,count);
 }
 
 /*
@@ -3908,8 +3939,8 @@ static void blends_frame(const ot_wled_fx_config_t *cfg,
     }
 }
 
-/* Source-pinned mode_glitter() + glitter_base() for paletteBlend=0,
- * Overlay=false, tertiary glitter color unset (ULTRAWHITE).
+/* Source-pinned mode_glitter() background for paletteBlend=0.
+ * OpenTail glitter_flash() is the documented owner-approved flash policy.
  * Source metadata chooses Rainbow palette 11 until explicitly overridden. */
 static void glitter_frame(const ot_wled_fx_config_t *cfg,
                           ot_wled_fx_state_t *state,uint32_t now,
@@ -3933,11 +3964,7 @@ static void glitter_frame(const ot_wled_fx_config_t *cfg,
             255u,OT_WLED_PALETTE_LINEAR),
             cfg->brightness);
     }
-    if(cfg->intensity>fx_rand8(state,256u)) {
-        const size_t pos=fx_rand_index(state,count);
-        pixels[pos]=scaled(cfg->tertiary_set?cfg->tertiary:
-                     (ot_wled_rgb_t){255u,255u,255u},cfg->brightness);
-    }
+    glitter_flash(cfg,state,now,pixels,count);
 }
 
 /* Pinned FX.cpp mode_FlowStripe() for a single 1D zone. Its mcol=3
@@ -5430,7 +5457,7 @@ bool ot_wled_fx_render(const ot_wled_fx_config_t *cfg, ot_wled_fx_state_t *state
         return true;
     }
     if(cfg->effect_id==OT_WLED_SOLID_GLITTER) {
-        fx_solid_glitter(cfg,state,pixels,count);
+        fx_solid_glitter(cfg,state,time_ms,pixels,count);
         return true;
     }
     if (cfg->effect_id==OT_WLED_ANDROID) {
