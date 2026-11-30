@@ -45,13 +45,13 @@ jobs:
               "android/app/src/main/cpp/core/effects_1d.h":
                   "a1e9c4b7601704f725c4c9221f606bc11a213bf7",
               "android/app/src/main/cpp/core/wled_fx_compat.c":
-                  "85f0cc22bdcff6cdb43a408d6b338fbfd2454671",
+                  "149190cf2ebc537883d671d4e85d83eeecd95e50",
               "android/app/src/main/cpp/core/SOURCE.json":
-                  "7eeca0e24a0801cb3bad0d77f5f64873824a215d",
+                  "cd44be4eaaf5bf2903b4ea9ffea76dfe3fc0b9d1",
               "android/qa/test_full_offline_preview.py":
-                  "8bc501e86a06ddaf84f9acd149118e8da3c1a78f",
+                  "cbca909e1859ab1e729800ad2045ef21b24adddd",
               "android/qa/test_native_source.cjs":
-                  "03ec977e93b3620a9dd9809a1ea1d296c2434a99",
+                  "09175e308f2adaac707e4702e6a2e99c702ec076",
           }
           forbidden=[p for p in paths if p.startswith(("android/","web-studio/","studio/"))
                      and p not in approved]
@@ -59,7 +59,18 @@ jobs:
           for path,expected in approved.items():
               actual=subprocess.check_output(["git","hash-object",path],text=True).strip()
               assert actual==expected,(path,actual,expected)
-          print("PASS: approved JNI/manifest blobs only; no other Android or UI source changes")
+          # Owner-authorized Effects #110 87/103 only. Keep the other
+          # renderer and identity pins intact and require exact CORE/JNI bytes.
+          approved_effects={
+              "core-firmware/main/wled_fx_compat.c":"149190cf2ebc537883d671d4e85d83eeecd95e50",
+              "core-firmware/tests/test_effects_1d.c":"e6d0eed37738fd704b8c9bf32df0d313d8260fce",
+              "core-firmware/tests/test_wled_fx_compat.c":"823aa9cc3cf269d46ce9afb82757667f41b3627d",
+              "core-firmware/tests/test_wled_source_parity.cpp":"4c2ce124b7932d33d943a29db2a56f658929319e",
+          }
+          for path,expected in approved_effects.items():
+              actual=subprocess.check_output(["git","hash-object",path],text=True).strip()
+              assert actual==expected,(path,actual,expected)
+          print("PASS: exact approved Effects #110 CORE/JNI and focused regression blobs; no other Android or UI source changes")
           PY
       - name: Full CORE host regressions — Panel, Trigger, Effects, BLE, STOP and NVS
         run: cd core-firmware && bash tests/run-host-tests.sh

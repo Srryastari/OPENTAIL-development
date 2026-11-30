@@ -1049,7 +1049,9 @@ assert(nativeManifest.source_commit==='601155a196a692792e60fd399505fdc676dc57d9'
        nativeManifest.core_identity_files.includes('effects_1d.c') &&
        nativeManifest.core_identity_files.includes('effects_1d.h') &&
        nativeManifest.seamless_loop_source_commit===nativeManifest.source_commit &&
-       nativeManifest.color_slot_source_commit===nativeManifest.source_commit &&
+       nativeManifest.color_slot_source_commit==='eb0f3f9bfe05f7ba7b389279a3ee40c94594f343' &&
+       nativeManifest.glitter_source_commit===nativeManifest.color_slot_source_commit &&
+       nativeManifest.glitter_effect_ids.join(',')==='87,103' &&
        nativeManifest.integrated_firmware96_head==='df27209b9876630b2b10f3a189f36817a2764009' &&
        nativeManifest.integrated_android106_head==='db7bcdff187197c0493b5c38991870224f2c244a' &&
        nativeManifest.tertiary_source_proven_modes===13 &&

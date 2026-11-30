@@ -21,7 +21,7 @@ JAVA=ROOT/'android/app/src/main/java/com/opentail/android'
 PIN='601155a196a692792e60fd399505fdc676dc57d9'
 IDENTITY_PIN='97f4e2fd29df5aa9249292cee2649404fc98ed48'
 CONTINUITY_PIN=PIN
-COLOR_PIN=PIN
+COLOR_PIN='eb0f3f9bfe05f7ba7b389279a3ee40c94594f343'
 COLOR_FILES={'wled_fx_compat.c','wled_fx_compat.h'}
 CONTINUITY_FILES={'ot_auto_effects.c','ot_auto_effects.h'}
 IDENTITY_FILES={'effects_1d.c','effects_1d.h'}
@@ -158,6 +158,8 @@ def main():
     assert manifest['seamless_loop_source_commit']==CONTINUITY_PIN
     assert set(manifest['seamless_loop_files'])==CONTINUITY_FILES
     assert manifest['color_slot_source_commit']==COLOR_PIN
+    assert manifest['glitter_source_commit']==COLOR_PIN
+    assert manifest['glitter_effect_ids']==[87,103]
     assert set(manifest['color_slot_files'])==COLOR_FILES
     assert manifest['core_identity_source_commit']==IDENTITY_PIN
     assert set(manifest['core_identity_files'])==IDENTITY_FILES
