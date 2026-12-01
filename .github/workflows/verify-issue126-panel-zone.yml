@@ -45,13 +45,13 @@ jobs:
               "android/app/src/main/cpp/core/effects_1d.h":
                   "a1e9c4b7601704f725c4c9221f606bc11a213bf7",
               "android/app/src/main/cpp/core/wled_fx_compat.c":
-                  "f251e59b0a61f94362f8fd30c26ca1191019c0cd",
+                  "c6ce9a2b5abc98d5f253e4b625738c556787824c",
               "android/app/src/main/cpp/core/SOURCE.json":
-                  "f3338bd9d8d43da34b7d7c8a264f6b6844ac758e",
+                  "ef837c52e135417cf832ab9f06c8a3e75d752919",
               "android/qa/test_full_offline_preview.py":
-                  "dd5158ac023a94ac2c12709c2b8ea65f39a1aa9b",
+                  "1d2d631e5a7b19d619093e60bd649fbfebd26378",
               "android/qa/test_native_source.cjs":
-                  "02f7760e2aec0596d7fd81a6665e4444eed27a9b",
+                  "739ba1a75ab7e43cf6e55f3c297b0499a29c4e22",
           }
           forbidden=[p for p in paths if p.startswith(("android/","web-studio/","studio/"))
                      and p not in approved]
@@ -62,10 +62,12 @@ jobs:
           # Final owner-authorized Effects #110 exact reviewed blobs.
           # Preserve all other renderer, palette and stable identity pins.
           approved_effects={
-              "core-firmware/main/wled_fx_compat.c":"f251e59b0a61f94362f8fd30c26ca1191019c0cd",
+              "core-firmware/main/wled_fx_compat.c":"c6ce9a2b5abc98d5f253e4b625738c556787824c",
+              "core-firmware/tests/test_issue93_color_slots.c":"65721a75c0c62bc261b29d309adc1789da244153",
+              "core-firmware/tests/test_issue99_frame_quality.c":"1226676fe06b0a08e025950d35efd2027f3cffbe",
               "core-firmware/tests/test_effects_1d.c":"607fc95676c3b19b68e8c65dd22e9eaf48a92808",
-              "core-firmware/tests/test_wled_fx_compat.c":"f430be47af0c8f72edfe384941007a8bb55d6730",
-              "core-firmware/tests/test_wled_source_parity.cpp":"7c23e72efe8a92bfa287eab1312218c3e1b24b04",
+              "core-firmware/tests/test_wled_fx_compat.c":"19e04141d8578c849be7f46ce9dacfda316e0eb3",
+              "core-firmware/tests/test_wled_source_parity.cpp":"f280c5e51d0d48e4a8d9028ecb2bf64566886fcd",
               "core-firmware/tests/verify_pinned_wled_entry_sources.py":"c6afa9ce869735877fb67c2cb0dc0b203e436ef2",
           }
           for path,expected in approved_effects.items():
