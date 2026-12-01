@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <vector>
+#include <initializer_list>
 extern "C" {
 #include "wled_fx_compat.h"
 }
@@ -290,6 +291,7 @@ struct CRGBW {
 };
 struct CRGB : CRGBW {
     CRGB()=default;
+    uint8_t getAverageLight() const {return ((r + g + b) * 21846) >> 16;}
     CRGB(uint8_t red,uint8_t green,uint8_t blue) {r=red;g=green;b=blue;w=0u;}
     explicit CRGB(uint32_t color) { color32=color; }
     CRGB& operator|=(const CRGB& rhs) { if(rhs.r>r)r=rhs.r; if(rhs.g>g)g=rhs.g; if(rhs.b>b)b=rhs.b; return *this; }
@@ -3407,87 +3409,140 @@ void mode_fire_2012() {
 #undef SEGPALETTE
 
 
-/* Source-pinned FX.cpp Pacifica one_layer and four-layer wave equations.
- * The source's CRGB palette initializer is expanded into explicit packed
- * RGB fixtures to avoid Arduino-only aggregate constructor assumptions. */
-static CRGB source_pacifica_layer(uint16_t i,const CRGBPalette16& pal,
-                                uint16_t ci,uint16_t scale,uint8_t bri,uint16_t off) {
-    unsigned angle=off;
-    unsigned half=(scale>>1)+20u;
-    angle+=(120u+SEGMENT.intensity)*i;
-    unsigned sine=(unsigned)(sin16_t((uint16_t)angle)+32768);
-    unsigned cs=scale16((uint16_t)sine,(uint16_t)half)+half;
-    ci=(uint16_t)(ci+cs*i);
-    unsigned second=(unsigned)(sin16_t(ci)+32768);
-    unsigned ix=scale16((uint16_t)second,240u);
-    return CRGB(ColorFromPalette(pal,ix,bri,LINEARBLEND));
-}
-static void source_pacifica() {
-    const uint32_t colors[3][16]={
-     {0x002229u,0x001E2Fu,0x001934u,0x001938u,0x00143Fu,0x001443u,0x00B047u,0x00B04Cu,
-      0x00004Fu,0x000054u,0x000062u,0x00006Fu,0x00007Au,0x000085u,0x47938Au,0x64D08Eu},
-     {0x002229u,0x001E2Fu,0x001934u,0x001938u,0x00143Fu,0x001443u,0x00B047u,0x00B04Cu,
-      0x00004Fu,0x000054u,0x000062u,0x00006Fu,0x00007Au,0x000085u,0x369B90u,0x4FDC9Bu},
-     {0x00142Cu,0x00193Bu,0x002247u,0x002551u,0x002C5Au,0x002F63u,0x00346Bu,0x003671u,
-      0x003B78u,0x003F7Fu,0x00478Eu,0x004D9Cu,0x0054A9u,0x005AB4u,0x3F7FDCu,0x5A9CFFu}
-    };
-    CRGBPalette16 pal[3]{};
-    for(unsigned k=0;k<3u;k++) {
-        for(unsigned ix=0;ix<16u;ix++)pal[k][ix]=CRGB(colors[k][ix]);
-        if(SEGMENT.palette)
-            pal[k]=ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2]);
+/* Host storage adapter for actual FX.cpp bodies below. The upstream
+ * CRGB is three bytes; the general oracle's CRGB inherits RGBW (four).
+ * This scoped 48-byte palette adapter delegates to pinned source gradient
+ * and sampling functions, not CORE. The effect statements are verbatim. */
+struct ExactSourcePalette {
+    struct RGB3 {uint8_t r,g,b;} entries[16];
+    ExactSourcePalette(std::initializer_list<uint32_t> values) {
+        if(values.size()!=16u)std::abort();
+        unsigned i=0;
+        for(uint32_t c:values)entries[i++]={(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c};
     }
-    unsigned c1=SEGENV.aux0,c2=SEGENV.aux1,c3=SEGENV.step&0xffffu,c4=SEGENV.step>>16;
-    const uint32_t old=strip.now;
-    const unsigned delta=(FRAMETIME>>2)+((FRAMETIME*SEGMENT.speed)>>7);
-    const uint64_t dt=(strip.now>>2)+(((uint64_t)strip.now*SEGMENT.speed)>>7);
-    strip.now=(uint32_t)dt;
-    unsigned factor1=source_beatsin16(3u,179u,269u);
-    unsigned factor2=source_beatsin16(4u,179u,269u);
-    uint32_t d1=delta*factor1/256u;
-    uint32_t d2=delta*factor2/256u;
-    uint32_t d21=(d1+d2)/2u;
-    c1+=(d1*beatsin88_t(1011u,10u,13u));
-    c2-=(d21*beatsin88_t(777u,8u,11u));
-    c3-=(d1*beatsin88_t(501u,5u,7u));
-    c4-=(d2*beatsin88_t(257u,4u,6u));
-    SEGENV.aux0=(uint16_t)c1;SEGENV.aux1=(uint16_t)c2;
-    SEGENV.step=(c4<<16)|(c3&0xffffu);
-    unsigned threshold_base=source_beatsin8(9u,55u,65u);
-    unsigned wave=source_beat8(7u);
-    for(unsigned i=0;i<SEGLEN;i++) {
-        CRGB c(2,6,10);
-        const CRGB waves[4]={
-           source_pacifica_layer((uint16_t)i,pal[0],(uint16_t)c1,
-                source_beatsin16(3u,2816u,3584u),source_beatsin8(10u,70u,130u),
-                (uint16_t)(0-source_beat16(301u))),
-           source_pacifica_layer((uint16_t)i,pal[1],(uint16_t)c2,
-                source_beatsin16(4u,1536u,2304u),source_beatsin8(17u,40u,80u),
-                source_beat16(401u)),
-           source_pacifica_layer((uint16_t)i,pal[2],(uint16_t)c3,
-                1536u,source_beatsin8(9u,10u,38u),
-                (uint16_t)(0-source_beat16(503u))),
-           source_pacifica_layer((uint16_t)i,pal[2],(uint16_t)c4,
-                1280u,source_beatsin8(8u,10u,28u),
-                source_beat16(601u))
-        };
-        for(const auto& layer:waves){
-            c.r=qadd8(c.r,layer.r);c.g=qadd8(c.g,layer.g);c.b=qadd8(c.b,layer.b);
-        }
-        unsigned threshold=scale8(sin8_t((uint8_t)wave),20u)+threshold_base;
-        wave=(wave+7u)&0xffu;
-        unsigned light=(((unsigned)c.r+c.g+c.b)*21846u)>>16;
-        if(light>threshold){
-            unsigned over=light-threshold;
-            uint8_t twice=qadd8((uint8_t)over,(uint8_t)over);
-            c.r=qadd8(c.r,(uint8_t)over);
-            c.g=qadd8(c.g,twice);
-            c.b=qadd8(c.b,qadd8(twice,twice));
-        }
-        SEGMENT.setPixelColor(i,c.color32);
+    ExactSourcePalette(CHSV a,CHSV b,CHSV c,CHSV d) {
+        ::CRGBPalette16 tmp{};
+        fill_gradient_RGB(tmp.entries,16u,CRGB(a),CRGB(b),CRGB(c),CRGB(d));
+        *this=tmp;
     }
-    strip.now=old;
+    ExactSourcePalette& operator=(const ::CRGBPalette16& p) {
+        for(unsigned i=0;i<16u;i++)entries[i]={p[i].r,p[i].g,p[i].b};
+        return *this;
+    }
+};
+static_assert(sizeof(ExactSourcePalette)==48u,"source CRGBPalette16 storage");
+static uint32_t ColorFromPalette(const ExactSourcePalette& p,unsigned index,
+                                 uint8_t bri,TBlendType blend) {
+    ::CRGBPalette16 tmp{};
+    for(unsigned i=0;i<16u;i++)tmp[i]=CRGB(p.entries[i].r,p.entries[i].g,p.entries[i].b);
+    return ColorFromPalette(tmp,index,bri,blend);
 }
+/* Upstream fastled_slim.h CRGB addition and getAverageLight semantics. */
+static CRGB& operator+=(CRGB& a,const CRGB& b) {
+    a.r=qadd8(a.r,b.r);a.g=qadd8(a.g,b.g);a.b=qadd8(a.b,b.b);return a;
+}
+#define CRGBPalette16 ExactSourcePalette
+#define SEGPALETTE ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2])
+#define beatsin16_t source_beatsin16
+#define beatsin8_t source_beatsin8
+#define beat8 source_beat8
+#define beat16 source_beat16
+// BEGIN verbatim pinned FX.cpp Pacifica.
+static CRGB pacifica_one_layer(uint16_t i, const CRGBPalette16& p, uint16_t cistart, uint16_t wavescale, uint8_t bri, uint16_t ioff)
+{
+  unsigned ci = cistart;
+  unsigned waveangle = ioff;
+  unsigned wavescale_half = (wavescale >> 1) + 20;
+
+  waveangle += ((120 + SEGMENT.intensity) * i); //original 250 * i
+  unsigned s16 = sin16_t(waveangle) + 32768;
+  unsigned cs = scale16(s16, wavescale_half) + wavescale_half;
+  ci += (cs * i);
+  unsigned sindex16 = sin16_t(ci) + 32768;
+  unsigned sindex8 = scale16(sindex16, 240);
+  return CRGB(ColorFromPalette(p, sindex8, bri, LINEARBLEND));
+}
+
+void mode_pacifica()
+{
+  uint32_t nowOld = strip.now;
+
+  CRGBPalette16 pacifica_palette_1 =
+    { 0x002229, 0x001E2F, 0x001934, 0x001938, 0x00143F, 0x001443, 0x00B047, 0x00B04C,  // note: palettes are gamma inverted using gamma 2.0 to get closer to pre 16.0 looks
+      0x00004F, 0x000054, 0x000062, 0x00006F, 0x00007A, 0x000085, 0x47938A, 0x64D08E };
+  CRGBPalette16 pacifica_palette_2 =
+    { 0x002229, 0x001E2F, 0x001934, 0x001938, 0x00143F, 0x001443, 0x00B047, 0x00B04C,
+      0x00004F, 0x000054, 0x000062, 0x00006F, 0x00007A, 0x000085, 0x369B90, 0x4FDC9B };
+  CRGBPalette16 pacifica_palette_3 =
+    { 0x00142C, 0x00193B, 0x002247, 0x002551, 0x002C5A, 0x002F63, 0x00346B, 0x003671,
+      0x003B78, 0x003F7F, 0x00478E, 0x004D9C, 0x0054A9, 0x005AB4, 0x3F7FDC, 0x5A9CFF };
+
+  if (SEGMENT.palette) {
+    pacifica_palette_1 = SEGPALETTE;
+    pacifica_palette_2 = SEGPALETTE;
+    pacifica_palette_3 = SEGPALETTE;
+  }
+
+  // Increment the four "color index start" counters, one for each wave layer.
+  // Each is incremented at a different speed, and the speeds vary over time.
+  unsigned sCIStart1 = SEGENV.aux0, sCIStart2 = SEGENV.aux1, sCIStart3 = SEGENV.step & 0xFFFF, sCIStart4 = (SEGENV.step >> 16);
+  uint32_t deltams = (FRAMETIME >> 2) + ((FRAMETIME * SEGMENT.speed) >> 7);
+  uint64_t deltat = (strip.now >> 2) + ((strip.now * SEGMENT.speed) >> 7);
+  strip.now = deltat;
+
+  unsigned speedfactor1 = beatsin16_t(3, 179, 269);
+  unsigned speedfactor2 = beatsin16_t(4, 179, 269);
+  uint32_t deltams1 = (deltams * speedfactor1) / 256;
+  uint32_t deltams2 = (deltams * speedfactor2) / 256;
+  uint32_t deltams21 = (deltams1 + deltams2) / 2;
+  sCIStart1 += (deltams1 * beatsin88_t(1011,10,13));
+  sCIStart2 -= (deltams21 * beatsin88_t(777,8,11));
+  sCIStart3 -= (deltams1 * beatsin88_t(501,5,7));
+  sCIStart4 -= (deltams2 * beatsin88_t(257,4,6));
+  SEGENV.aux0 = sCIStart1; SEGENV.aux1 = sCIStart2;
+  SEGENV.step = (sCIStart4 << 16) | (sCIStart3 & 0xFFFF);
+
+  // Clear out the LED array to a dim background blue-green
+  //SEGMENT.fill(132618);
+
+  unsigned basethreshold = beatsin8_t( 9, 55, 65);
+  unsigned wave = beat8( 7 );
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    CRGB c = CRGB(2, 6, 10);
+    // Render each of four layers, with different scales and speeds, that vary over time
+    c += pacifica_one_layer(i, pacifica_palette_1, sCIStart1, beatsin16_t(3, 11 * 256, 14 * 256), beatsin8_t(10, 70, 130), 0-beat16(301));
+    c += pacifica_one_layer(i, pacifica_palette_2, sCIStart2, beatsin16_t(4,  6 * 256,  9 * 256), beatsin8_t(17, 40,  80),   beat16(401));
+    c += pacifica_one_layer(i, pacifica_palette_3, sCIStart3,                         6 * 256 , beatsin8_t(9, 10,38)   , 0-beat16(503));
+    c += pacifica_one_layer(i, pacifica_palette_3, sCIStart4,                         5 * 256 , beatsin8_t(8, 10,28)   ,   beat16(601));
+
+    // Add extra 'white' to areas where the four layers of light have lined up brightly
+    unsigned threshold = scale8( sin8_t( wave), 20) + basethreshold;
+    wave += 7;
+    unsigned l = c.getAverageLight();
+    if (l > threshold) {
+      unsigned overage = l - threshold;
+      unsigned overage2 = qadd8(overage, overage);
+      c += CRGB(overage, overage2, qadd8(overage2, overage2));
+    }
+
+    //deepen the blues and greens  note: no longer needed with proper gamma in 16.0
+    //c.blue  = scale8(c.blue,  145);
+    //c.green = scale8(c.green, 200);
+    //c |= CRGB( 2, 5, 7);
+
+    SEGMENT.setPixelColor(i, c);
+  }
+
+  strip.now = nowOld;
+}
+// END verbatim pinned FX.cpp Pacifica.
+#undef beat16
+#undef beat8
+#undef beatsin8_t
+#undef beatsin16_t
+#undef SEGPALETTE
+#undef CRGBPalette16
 
 /* PINNED FX.cpp mode_exploding_fireworks(), verbatim except source Arduino
  * floating-point constrain() is shimmed explicitly to avoid host unsigned
@@ -3664,71 +3719,67 @@ void mode_rocktaves(void) {                 // Rocktaves. Same note from each oc
 } // mode_rocktaves()
 
 
-/* Pinned FX.cpp Noise Pal source adaptation: only CRGB's 3-channel memory
- * layout is made explicit (48 bytes per FastLED palette). Original source
- * Perlin2D, HSV conversion, nblend and RNG call ordering are unchanged. */
-struct SourcePaletteRGB {uint8_t channels[48];};
-static void source_noise_palette_to_fastled(const SourcePaletteRGB& src,CRGBPalette16 *out) {
-    for(unsigned i=0;i<16u;i++)
-        (*out)[i]=CRGB(src.channels[3u*i],src.channels[3u*i+1u],src.channels[3u*i+2u]);
-}
-static void source_noise_palette_from_fastled(const CRGBPalette16& src,SourcePaletteRGB *out) {
-    for(unsigned i=0;i<16u;i++){
-        out->channels[3u*i]=src[i].r;
-        out->channels[3u*i+1u]=src[i].g;
-        out->channels[3u*i+2u]=src[i].b;
+/* Exact upstream FX.cpp Noise Pal and fastled_slim.cpp nblend.
+ * The constructor expression remains intact, including its RNG calls.
+ * Do not reorder the upstream arguments to fit CORE. */
+#define CRGBPalette16 ExactSourcePalette
+#define SEGPALETTE ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2])
+#define gamma8inv(x) ref_gamma8inv((uint8_t)(x))
+#define beatsin8_t source_beatsin8
+void nblendPaletteTowardPalette(CRGBPalette16& current, CRGBPalette16& target, uint8_t maxChanges) {
+  uint8_t* p1;
+  uint8_t* p2;
+  uint32_t changes = 0;
+  p1 = (uint8_t*)current.entries;
+  p2 = (uint8_t*)target.entries;
+  const uint32_t totalChannels = sizeof(CRGBPalette16);
+  for (uint32_t i = 0; i < totalChannels; ++i) {
+    if (p1[i] == p2[i]) continue; // if the values are equal, no changes are needed
+    if (p1[i] < p2[i]) { ++p1[i]; ++changes; } // if the current value is less than the target, increase it by one
+    if (p1[i] > p2[i]) { // if the current value is greater than the target, increase it by one (or two if it's still greater).
+      --p1[i]; ++changes;
+      if (p1[i] > p2[i])
+        --p1[i];
     }
+    if(changes >= maxChanges)
+      break;
+  }
 }
-static void source_nblend_palette(SourcePaletteRGB *a,const SourcePaletteRGB *b) {
-    unsigned changed=0;
-    for(unsigned i=0;i<48u;i++) {
-        if(a->channels[i]==b->channels[i])continue;
-        if(a->channels[i]<b->channels[i]){a->channels[i]++;changed++;}
-        if(a->channels[i]>b->channels[i]){
-            a->channels[i]--;changed++;
-            if(a->channels[i]>b->channels[i])a->channels[i]--;
-        }
-        if(changed>=48u)break;
-    }
+void mode_noisepal(void) {                                    // Slow noise palette by Andrew Tuline.
+  unsigned scale = 15 + (SEGMENT.intensity >> 2); //default was 30
+  //#define scale 30
+
+  unsigned dataSize = sizeof(CRGBPalette16) * 2; //allocate space for 2 Palettes (2 * 16 * 3 = 96 bytes)
+  if (!SEGENV.allocateData(dataSize)) FX_FALLBACK_STATIC; //allocation failed
+
+  CRGBPalette16* palettes = reinterpret_cast<CRGBPalette16*>(SEGENV.data);
+
+  unsigned changePaletteMs = 4000 + SEGMENT.speed *10; //between 4 - 6.5sec
+  if (strip.now - SEGENV.step > changePaletteMs)
+  {
+    SEGENV.step = strip.now;
+
+    unsigned baseI = hw_random8();
+    uint32_t minBri = gamma8inv(128); // use gamma inversion on min brightness value to restore pre 16.0 looks (more brilliant palettes)
+    palettes[1] = CRGBPalette16(CHSV(baseI+hw_random8(64), 255, hw_random8(minBri,255)), CHSV(baseI+128, 255, hw_random8(minBri,255)), CHSV(baseI+hw_random8(92), 192, hw_random8(minBri,255)), CHSV(baseI+hw_random8(92), 255, hw_random8(minBri,255)));
+  }
+
+  //EVERY_N_MILLIS(10) { //(don't have to time this, effect function is only called every 24ms)
+  nblendPaletteTowardPalette(palettes[0], palettes[1], 48);               // Blend towards the target palette over 48 iterations.
+
+  if (SEGMENT.palette > 0) palettes[0] = SEGPALETTE;
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    unsigned index = perlin8(i*scale, SEGENV.aux0+i*scale);                // Get a value from the noise function. I'm using both x and y axis.
+    SEGMENT.setPixelColor(i,  ColorFromPalette(palettes[0], index, 255, LINEARBLEND));  // Use my own palette.
+  }
+
+  SEGENV.aux0 += beatsin8_t(10,1,4);                                        // Moving along the distance. Vary it a bit with a sine wave.
 }
-static uint8_t source_perlin8_2(uint16_t x,uint16_t y) {
-    return (uint8_t)((((perlin2D_raw((uint32_t)x<<8,(uint32_t)y<<8,true)*1620)>>10)+32771)>>8);
-}
-static void source_noise_pal() {
-    const unsigned scale=15u+(SEGMENT.intensity>>2);
-    if(!SEGENV.allocateData(2u*sizeof(SourcePaletteRGB)))FX_FALLBACK_STATIC;
-    SourcePaletteRGB *palettes=reinterpret_cast<SourcePaletteRGB*>(SEGENV.data);
-    unsigned change=4000u+(unsigned)SEGMENT.speed*10u;
-    if(strip.now-SEGENV.step>change) {
-        SEGENV.step=strip.now;
-        unsigned base=hw_random8();
-        uint8_t floor=ref_gamma8inv(128u);
-        const CRGB colors[4]={
-            CRGB(CHSV((uint8_t)(base+hw_random8(64u)),255u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+128u),255u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+hw_random8(92u)),192u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+hw_random8(92u)),255u,hw_random8(floor,255u)))
-        };
-        CRGBPalette16 target{};
-        fill_gradient_RGB(target.entries,0u,colors[0],5u,colors[1]);
-        fill_gradient_RGB(target.entries,5u,colors[1],10u,colors[2]);
-        fill_gradient_RGB(target.entries,10u,colors[2],15u,colors[3]);
-        source_noise_palette_from_fastled(target,&palettes[1]);
-    }
-    source_nblend_palette(&palettes[0],&palettes[1]);
-    if(SEGMENT.palette>0u) {
-        const CRGBPalette16 chosen=ref_palette(SEGMENT.palette,
-                                   SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2]);
-        source_noise_palette_from_fastled(chosen,&palettes[0]);
-    }
-    CRGBPalette16 current{};
-    source_noise_palette_to_fastled(palettes[0],&current);
-    for(unsigned i=0;i<SEGLEN;i++){
-        unsigned ix=source_perlin8_2((uint16_t)(i*scale),(uint16_t)(SEGENV.aux0+i*scale));
-        SEGMENT.setPixelColor(i,ColorFromPalette(current,ix,255u,LINEARBLEND));
-    }
-    SEGENV.aux0=(uint16_t)(SEGENV.aux0+source_beatsin8(10u,1u,4u));
-}
+#undef beatsin8_t
+#undef gamma8inv
+#undef SEGPALETTE
+#undef CRGBPalette16
 
 /* Pinned FX.cpp short source bodies; only replace util.cpp beatsin8_t
  * with the previously checked host beat adapter. */
@@ -5478,10 +5529,10 @@ static const RefCase refs[]={
     {219,mode_slow_transition,"Slow Transition"},
     {112,mode_dancing_shadows,"Dancing Shadows"},
     {66,mode_fire_2012,"Fire 2012"},
-    {101,source_pacifica,"Pacifica"},
+    {101,mode_pacifica,"Pacifica"},
     {90,mode_exploding_fireworks,"Fireworks 1D"},
     {185,mode_rocktaves,"Rocktaves"},
-    {107,source_noise_pal,"Noise Pal"},
+    {107,mode_noisepal,"Noise Pal"},
     {68,mode_bpm,"BPM"},
     {75,mode_lake,"Lake"},
     {184,mode_wavesins,"Wavesins"},
