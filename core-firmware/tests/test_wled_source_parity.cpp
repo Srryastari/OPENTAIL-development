@@ -6358,7 +6358,7 @@ int main() {
                             ((fx.id==29u || fx.id==30u) && color_case==1u) ||
                             fx.id==116u || fx.id==68u;
                         /* Owner-approved IDs 87/103 use a length-aware,
-                         * 80ms sparkle hold. Keep exact upstream background
+                         * 15ms render-anchored sparkle hold. Keep exact upstream background
                          * comparison at intensity zero and all unrelated
                          * modes; nonzero sparkle policy is independently
                          * tested over every slider value in test_wled_fx_compat.c. */
