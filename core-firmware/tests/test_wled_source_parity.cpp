@@ -6581,15 +6581,20 @@ int main() {
                               fx.id==24u || fx.id==26u) && speed==255u) ||
                             ((fx.id==29u || fx.id==30u) && color_case==1u) ||
                             fx.id==116u || fx.id==68u;
-                        /* Owner-approved IDs 87/103 use a length-aware,
-                         * 15ms render-anchored sparkle hold. Keep exact upstream background
-                         * comparison at intensity zero and all unrelated
-                         * modes; nonzero sparkle policy is independently
-                         * tested over every slider value in test_wled_fx_compat.c. */
+                        /* Owner-approved IDs 87/103 use one sparkle, a 15ms hold
+                         * and 20% background contrast. At intensity zero compare
+                         * every pixel to the actual upstream background scaled by
+                         * 51/255; nonzero flashes have their own dedicated tests. */
                         const bool glitter_delta=(fx.id==87u||fx.id==103u)&&intensity!=0u;
                         for(size_t i=0;i<count;i++) {
+                            uint32_t expected_pixel=seg.pixels[i]&0xffffffu;
+                            if(fx.id==87u||fx.id==103u){
+                                const auto dim=[](uint32_t v){return (v*51u+127u)/255u;};
+                                expected_pixel=(dim((expected_pixel>>16)&255u)<<16)|
+                                    (dim((expected_pixel>>8)&255u)<<8)|dim(expected_pixel&255u);
+                            }
                             if(!issue99_delta && !glitter_delta &&
-                               pack(actual[i])!=(seg.pixels[i]&0xffffffu) &&
+                               pack(actual[i])!=expected_pixel &&
                                !mismatch_reported) {
                                 std::fprintf(stderr,
                                   "WLED 1:1 mismatch id=%u %s pal=%u color_case=%u frame_ms=%u len=%u speed=%u intensity=%u ms=%u px=%zu upstream=%06X CORE=%06X\n",
@@ -6687,7 +6692,7 @@ int main() {
     } else {
         std::puts("Full independent slider sweeps: all 256 speed values at intensity 128 and all 256 intensity values at speed 127, 31px, default palette, 23ms; documented visual-policy exclusions retained.");
     }
-    std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved nonzero-intensity Glitter/Solid Glitter flash policy; separate deterministic regressions cover these departures.\n");
+    std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved Glitter/Solid Glitter contrast and nonzero-intensity flash policy; separate deterministic regressions cover these departures.\n");
     std::printf("WLED source-golden gate passed: %llu compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
                 (unsigned long long)checked,cartesian?size_t{10}:sizeof(refs)/sizeof(refs[0]));
     return 0;
