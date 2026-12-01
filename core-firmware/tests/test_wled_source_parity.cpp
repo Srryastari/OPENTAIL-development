@@ -658,7 +658,8 @@ struct PinnedEnv {
 };
 struct PinnedClock {
     uint32_t now=0;
-    unsigned getActiveSegmentsNum() const {return 1u;}
+    unsigned active_segments=1u;
+    unsigned getActiveSegmentsNum() const {return active_segments;}
     unsigned getMaxSegments() const {return 64u;}
     unsigned getBrightness() const {return 255u;}
     bool isMatrix=false;
@@ -6094,7 +6095,83 @@ static void certifyPinnedGammaRgbStage(){
     std::puts("Pinned source RGB gamma: 5 exponents x 512 LUT values + 15,360 gradient samples x 2 directions, invalid-gamma atomicity PASS (host output stage only).");
 }
 
+/* Fireworks 1D priority audit: the actual pinned FX.cpp entry (only
+ * constrain shimmed) must agree on full lifecycle, phase, allocation and
+ * deterministic injected RNG, not just short RGB snapshots. Upstream
+ * fallback for a one-pixel zone is mode_static; no 2D/blur options enabled.
+ * Vary call cadence and live sliders without resetting either renderer. */
+static void certifyFireworksLifecycle() {
+    uint64_t checked=0;
+    for(unsigned count:{1u,2u,7u,17u,31u,32u,100u,522u,2048u,8192u}) {
+      for(unsigned active:{1u,17u,33u}) {
+        for(unsigned initial_speed:{0u,127u,255u}) {
+          for(unsigned palette:{0u,11u}) {
+            PinnedSeg seg(count);PinnedEnv env;
+            seg.mode=90u;seg.palette=(uint8_t)palette;
+            seg.colors[0]=0x00e53019u;seg.colors[1]=0x0003152du;
+            current_segment=&seg;current_environment=&env;
+            strip.active_segments=active;
+            ref_rng_state=0x73a11c5du;
+            ot_wled_fx_state_t st{};
+            ot_wled_fx_config_t cfg{};
+            cfg.effect_id=90u;cfg.brightness=255u;cfg.palette_id=(uint8_t)palette;
+            cfg.foreground={229u,48u,25u};cfg.background={3u,21u,45u};
+            cfg.active_segments=(uint8_t)active;cfg.max_segments=64u;
+            cfg.speed=(uint8_t)initial_speed;cfg.intensity=0u;
+            std::vector<ot_wled_rgb_t> actual(count);
+            bool flare=false,explosion=false,rest=false,relaunch=false;
+            uint32_t now=0;
+            for(unsigned f=0;f<384u;f++) {
+              /* Each run covers every intensity byte and all three
+               * source speed endpoints/midpoint without state replacement. */
+              cfg.intensity=(uint8_t)f;
+              cfg.speed=f<128u?(uint8_t)initial_speed:
+                        f<256u?(uint8_t)(255u-initial_speed):127u;
+              cfg.frame_time_ms=(uint16_t)(std::array<unsigned,5>{8u,15u,23u,42u,100u}[f%5u]);
+              source_frame_time_ms=cfg.frame_time_ms;
+              seg.speed=cfg.speed;seg.intensity=cfg.intensity;strip.now=now;
+              if(count==1u)mode_static();else mode_exploding_fireworks();
+              env.call++;seg.call++;
+              if(!ot_wled_fx_render(&cfg,&st,now,actual.data(),count))
+                  std::abort();
+              for(unsigned i=0;i<count;i++) {
+                if(pack(actual[i])!=(seg.pixels[i]&0xffffffu)) {
+                  std::fprintf(stderr,"Fireworks lifecycle RGB mismatch len=%u active=%u speed=%u intensity=%u palette=%u frame=%u pixel=%u upstream=%06X CORE=%06X\n",
+                    count,active,(unsigned)cfg.speed,(unsigned)cfg.intensity,palette,f,i,
+                    (unsigned)(seg.pixels[i]&0xffffffu),(unsigned)pack(actual[i]));
+                  std::abort();
+                }
+                checked++;
+              }
+              if(count>1u) {
+                if(st.aux0!=env.aux0||st.aux1!=env.aux1||
+                    st.scratch_bytes!=env.allocation.size()||
+                    st.rng_state!=ref_rng_state) {
+                  std::fprintf(stderr,"Fireworks lifecycle phase/RNG/allocation mismatch len=%u active=%u frame=%u\n",count,active,f);
+                  std::abort();
+                }
+                flare|=env.aux0==1u;
+                explosion|=env.aux0==3u;
+                rest|=env.aux0>=4u;
+                relaunch|=rest&&env.aux0==1u;
+              }
+              now+=cfg.frame_time_ms;
+            }
+            if(count>1u && !(flare&&explosion&&rest&&relaunch)) {
+              std::fprintf(stderr,"Fireworks incomplete lifecycle len=%u active=%u speed=%u palette=%u\n",count,active,initial_speed,palette);
+              std::abort();
+            }
+            ot_wled_fx_reset(&st);
+          }
+        }
+      }
+    }
+    strip.active_segments=1u;source_frame_time_ms=23u;
+    std::printf("PASS Fireworks 1D upstream full lifecycle: %llu RGB samples, 1..8192 LEDs, 3 segment budgets, live sliders, variable cadence, phase/RNG/allocation.\n",(unsigned long long)checked);
+}
+
 int main() {
+    certifyFireworksLifecycle();
     certifyPinnedHarmonicPalette();
     certifyPinnedGammaRgbStage();
     certifyGlobalHardwarePaletteProducer();
