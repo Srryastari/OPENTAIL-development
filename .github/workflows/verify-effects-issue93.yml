@@ -45,6 +45,46 @@ jobs:
       - name: Verify all 120 effect entry functions against upstream source bytes
         run: python3 core-firmware/tests/verify_pinned_wled_entry_sources.py pinned-wled-upstream
 
+  exact-pacifica-clock-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile and run verbatim Pacifica source clock audit
+        working-directory: core-firmware
+        env:
+          OT_WLED_PACIFICA_CLOCK_AUDIT: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+          /tmp/ot-wled-source-parity
+
+  exhaustive-native-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Exhaust all speed and intensity pairs for twenty native effects
+        working-directory: core-firmware
+        env:
+          OT_NATIVE_CARTESIAN: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain main/effects_1d.c main/ot_auto_effects.c main/palette_1d.c main/wled_fx_compat.c main/particle_system_1d.c main/wled_1d.c tests/test_effects_1d.c -o /tmp/ot-effects-unified-tests -lm
+          /tmp/ot-effects-unified-tests
+
   exhaustive-wled-slider-matrix:
     runs-on: ubuntu-latest
     timeout-minutes: 35
