@@ -6221,7 +6221,52 @@ static void certifyFireworksLifecycle() {
     std::printf("PASS Fireworks 1D upstream full lifecycle: %llu RGB samples, 1..8192 LEDs, 3 segment budgets, live sliders, variable cadence, phase/RNG/allocation.\n",(unsigned long long)checked);
 }
 
+/* Independent actual source check of the ESP32 uint32_t clock arithmetic.
+ * Test immediately around now*speed overflow and millisecond wrap.
+ * No palette code is changed or copied from CORE. */
+static bool certifyPacificaLongUptime() {
+    bool ok=true;
+    for(unsigned speed:{0u,1u,127u,254u,255u}) {
+      for(unsigned palette:{0u,11u}) {
+        PinnedSeg seg(31u);PinnedEnv env;
+        seg.mode=101u;seg.palette=(uint8_t)palette;seg.speed=(uint8_t)speed;
+        seg.intensity=128u;
+        seg.colors[0]=0x007b3809u;seg.colors[1]=0x000358aeu;
+        current_segment=&seg;current_environment=&env;
+        ot_wled_fx_config_t cfg{};
+        cfg.effect_id=101u;cfg.speed=seg.speed;cfg.intensity=seg.intensity;
+        cfg.brightness=255u;cfg.frame_time_ms=23u;cfg.palette_id=(uint8_t)palette;
+        cfg.foreground={123u,56u,9u};cfg.background={3u,88u,174u};
+        ot_wled_fx_state_t state{};
+        std::vector<ot_wled_rgb_t> actual(31u);
+        const uint32_t boundary=speed?UINT32_MAX/speed:UINT32_MAX;
+        const uint32_t times[]={0u,23u,boundary-1u,boundary,boundary+1u,
+                                boundary+23u,UINT32_MAX-23u,UINT32_MAX,0u,23u};
+        bool reported=false;
+        for(uint32_t t:times) {
+            strip.now=t;mode_pacifica();env.call++;seg.call++;
+            if(!ot_wled_fx_render(&cfg,&state,t,actual.data(),actual.size()))
+                std::abort();
+            for(size_t i=0;i<actual.size();i++) {
+                if(pack(actual[i])!=(seg.pixels[i]&0xffffffu)) {
+                    ok=false;
+                    if(!reported) {
+                        std::fprintf(stderr,"Pacifica source clock mismatch speed=%u palette=%u ms=%u px=%zu upstream=%06X CORE=%06X\n",
+                            speed,palette,t,i,(unsigned)(seg.pixels[i]&0xffffffu),(unsigned)pack(actual[i]));
+                        reported=true;
+                    }
+                }
+            }
+        }
+        ot_wled_fx_reset(&state);
+      }
+    }
+    if(ok)std::puts("PASS Pacifica exact upstream long-uptime arithmetic and rollover");
+    return ok;
+}
+
 int main() {
+    if(std::getenv("OT_WLED_PACIFICA_CLOCK_AUDIT"))return certifyPacificaLongUptime()?0:1;
     // Separate exhaustive slider job: 12 disjoint ten-effect shards.
     // All legacy tests still run unmodified in the default invocation.
     const char *shard_arg=std::getenv("OT_WLED_CARTESIAN_SHARD");
