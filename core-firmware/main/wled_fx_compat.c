@@ -4988,7 +4988,10 @@ static void pacifica_frame(const ot_wled_fx_config_t *cfg,ot_wled_fx_state_t *st
     uint16_t c1=st->aux0,c2=st->aux1,c3=(uint16_t)st->step,c4=(uint16_t)(st->step>>16);
     const uint32_t frame=(uint32_t)cfg->frame_time_ms;
     const uint32_t delta=(frame>>2)+((frame*(uint32_t)cfg->speed)>>7);
-    const uint32_t shifted=(uint32_t)((now>>2)+(((uint64_t)now*(uint32_t)cfg->speed)>>7));
+    /* Pinned WLED mode_pacifica(): strip.now is a 32-bit unsigned long
+     * on ESP32. The multiplication wraps before the right shift and the
+     * assignment to uint64_t; do not widen that intermediate expression. */
+    const uint32_t shifted=(now>>2)+((now*(uint32_t)cfg->speed)>>7);
     const uint32_t d1=(delta*pacifica_sin16(3u,179u,269u,shifted))/256u;
     const uint32_t d2=(delta*pacifica_sin16(4u,179u,269u,shifted))/256u;
     const uint32_t d21=(d1+d2)/2u;
