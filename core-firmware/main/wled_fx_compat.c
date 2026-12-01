@@ -1847,17 +1847,13 @@ static void fx_traffic_light(const ot_wled_fx_config_t *cfg,
     }
 }
 /* OpenTail owner-approved visual policy for IDs 87/103 ONLY.
- * Unlike upstream's single per-frame random flash, hold a deterministic
- * zone-local set for 15 ms, with a maximum of ceil(length/8) sparkles.
- * Start a new flash ONLY on an actual render call after the hold expires.
- * Do not generate unobservable catch-up flashes between slow frames.
- * Each generated set is drawn immediately and retained for >=15 ms in
- * render time (at least one frame, longer when frame cadence requires it).
- * A fractional count is stochastically rounded per flash, monotonically
- * with intensity; 0 is off, 255 reaches the exact bounded maximum.
- * Brightness/color/palette edits do not reset the clock or positions.
- * Reuse these two modes' otherwise unused step/aux0; no new allocation,
- * state ABI, global frame timing or global brightness changes. */
+ * WLED's one-pixel maximum and 8-bit intensity probability are retained.
+ * Hold each flash opportunity for at least 15 ms in render time; do not
+ * generate catch-up flashes that cannot be displayed. Preserve color,
+ * position, and timing across live brightness and palette changes.
+ * Background contrast is 51/255; sparkles retain full requested brightness.
+ * No new allocation, state ABI, global frame timing or palette changes. */
+#define OT_GLITTER_BACKGROUND_SCALE 51u
 static uint32_t glitter_hash(uint32_t x) {
     x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
     return x;
@@ -1866,40 +1862,25 @@ static void glitter_flash(const ot_wled_fx_config_t *cfg,
                           ot_wled_fx_state_t *state,uint32_t now,
                           ot_wled_rgb_t *pixels,size_t count) {
     if(!count||!cfg->intensity)return;
-    /* Unsigned elapsed arithmetic also handles the millisecond wrap.
-     * A late frame starts exactly one new set, not a burst of missed sets. */
     if(!state->aux0 || (uint32_t)(now-state->step)>=15u) {
         state->step=now;
         state->aux0=1u;
     }
     const uint32_t rng=state->rng_state?state->rng_state:0x73A11C5Du;
     const uint32_t seed=glitter_hash(rng^state->step^0x87a103u);
-    const size_t cap=(count+7u)/8u;
-    const uint32_t wanted=(uint32_t)cap*cfg->intensity;
-    size_t active=wanted/255u;
-    if(seed%255u<wanted%255u)active++;
-    if(!active)return;
+    /* WLED: intensity > random8(), i.e. 255/256 at maximum.
+     * Hold the draw and location until the next rendered opportunity. */
+    if(cfg->intensity<=(uint8_t)seed)return;
     const ot_wled_rgb_t color=scaled(cfg->tertiary_set?cfg->tertiary:
         (ot_wled_rgb_t){255u,255u,255u},cfg->brightness);
-    size_t pos=glitter_hash(seed^0x9e3779b9u)%count;
-    /* A coprime stride visits every logical pixel at most once, including
-     * composite and non-power-of-two lengths, with bounded work. */
-    size_t stride=count==1u?1u:1u+glitter_hash(seed^0xa511e9b3u)%(count-1u);
-    while(count>1u) {
-        size_t a=count,b=stride;
-        while(b){const size_t rem=a%b;a=b;b=rem;}
-        if(a==1u)break;
-        if(++stride==count)stride=1u;
-    }
-    for(size_t n=0;n<active;n++){
-        pixels[pos]=color;
-        pos=(pos+stride)%count;
-    }
+    const size_t pos=glitter_hash(seed^0x9e3779b9u)%count;
+    pixels[pos]=color;
 }
 static void fx_solid_glitter(const ot_wled_fx_config_t *cfg,
                               ot_wled_fx_state_t *state,uint32_t now,
                               ot_wled_rgb_t *pixels,size_t count) {
-    const ot_wled_rgb_t bg=scaled(cfg->foreground,cfg->brightness);
+    const ot_wled_rgb_t bg=scaled(scaled(cfg->foreground,cfg->brightness),
+                                  OT_GLITTER_BACKGROUND_SCALE);
     for(size_t i=0;i<count;i++)pixels[i]=bg;
     glitter_flash(cfg,state,now,pixels,count);
 }
@@ -3979,6 +3960,7 @@ static void glitter_frame(const ot_wled_fx_config_t *cfg,
         pixels[i]=scaled(ot_wled_palette_sample(&palette,(uint8_t)color_index,
             255u,OT_WLED_PALETTE_LINEAR),
             cfg->brightness);
+        pixels[i]=scaled(pixels[i],OT_GLITTER_BACKGROUND_SCALE);
     }
     glitter_flash(cfg,state,now,pixels,count);
 }
