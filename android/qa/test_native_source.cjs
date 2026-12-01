@@ -1088,7 +1088,9 @@ const nativeManifest=JSON.parse(fs.readFileSync('android/app/src/main/cpp/core/S
  * comment claiming parity. Only reviewed pure renderer sources are repinned. */
 assert(nativeManifest.source_commit==='601155a196a692792e60fd399505fdc676dc57d9' &&
        nativeManifest.seamless_loop_source_commit===nativeManifest.source_commit &&
-       nativeManifest.color_slot_source_commit===nativeManifest.source_commit &&
+       nativeManifest.color_slot_source_commit==='2a88e772bd0004b38df1cf93dd11f7a0f3c3d498' &&
+       nativeManifest.glitter_source_commit===nativeManifest.color_slot_source_commit &&
+       nativeManifest.glitter_effect_ids.join(',')==='87,103' &&
        nativeManifest.core_identity_source_commit==='dfe1a48c3f48dddf7f4c511f063d3743298ccd6a' &&
        JSON.stringify(nativeManifest.core_identity_files)===JSON.stringify(['effects_1d.c','effects_1d.h']) &&
        nativeManifest.integrated_firmware96_head==='df27209b9876630b2b10f3a189f36817a2764009' &&

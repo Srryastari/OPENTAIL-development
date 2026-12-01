@@ -20,7 +20,7 @@ CPP=ROOT/'android/app/src/main/cpp'
 JAVA=ROOT/'android/app/src/main/java/com/opentail/android'
 PIN='601155a196a692792e60fd399505fdc676dc57d9'
 CONTINUITY_PIN=PIN
-COLOR_PIN=PIN
+COLOR_PIN='2a88e772bd0004b38df1cf93dd11f7a0f3c3d498'
 STATE_PIN='dfe1a48c3f48dddf7f4c511f063d3743298ccd6a'
 COLOR_FILES={'wled_fx_compat.c','wled_fx_compat.h'}
 CONTINUITY_FILES={'ot_auto_effects.c','ot_auto_effects.h'}
@@ -143,7 +143,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--core-dir',type=Path,default=ROOT/'pinned-effects110')
     parser.add_argument('--continuity-dir',type=Path,default=ROOT/'pinned-effects110')
-    parser.add_argument('--color-dir',type=Path,default=ROOT/'pinned-effects110')
+    parser.add_argument('--color-dir',type=Path,default=ROOT/'pinned-effects110-glitter')
     parser.add_argument('--state-dir',type=Path,default=ROOT/'pinned-firmware127')
     args=parser.parse_args();core=args.core_dir.resolve()
     continuity=args.continuity_dir.resolve()
@@ -158,6 +158,8 @@ def main():
     assert manifest['seamless_loop_source_commit']==CONTINUITY_PIN
     assert set(manifest['seamless_loop_files'])==CONTINUITY_FILES
     assert manifest['color_slot_source_commit']==COLOR_PIN
+    assert manifest['glitter_source_commit']==COLOR_PIN
+    assert manifest['glitter_effect_ids']==[87,103]
     assert set(manifest['color_slot_files'])==COLOR_FILES
     assert manifest['core_identity_source_commit']==STATE_PIN
     assert set(manifest['core_identity_files'])==STATE_FILES

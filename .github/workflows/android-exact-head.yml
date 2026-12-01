@@ -47,6 +47,11 @@ jobs:
         with:
           ref: 601155a196a692792e60fd399505fdc676dc57d9
           path: pinned-effects110
+      - name: Checkout certified Effects #110 Glitter contrast renderer
+        uses: actions/checkout@v4
+        with:
+          ref: 2a88e772bd0004b38df1cf93dd11f7a0f3c3d498
+          path: pinned-effects110-glitter
       - name: Checkout exact Firmware #127 Panel/Zone and BLE contract
         uses: actions/checkout@v4
         with:
@@ -61,7 +66,7 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: All 140 local preview effects against immutable CORE oracle
-        run: python3 android/qa/test_full_offline_preview.py --core-dir pinned-effects110 --continuity-dir pinned-effects110 --color-dir pinned-effects110 --state-dir pinned-firmware127 > offline-preview-140.json
+        run: python3 android/qa/test_full_offline_preview.py --core-dir pinned-effects110 --continuity-dir pinned-effects110 --color-dir pinned-effects110-glitter --state-dir pinned-firmware127 > offline-preview-140.json
       - name: Preserve authoritative proprietary loop goldens and seven one-shot endpoints
         working-directory: pinned-effects110/core-firmware
         run: |
@@ -83,7 +88,7 @@ jobs:
       - name: Native Compose, BLE v3 and UI contracts
         env:
           OPENTAIL_FIRMWARE_SOURCE_DIR: pinned-firmware127/core-firmware/main
-          OPENTAIL_EFFECTS_SOURCE_DIR: pinned-effects110/core-firmware/main
+          OPENTAIL_EFFECTS_SOURCE_DIR: pinned-effects110-glitter/core-firmware/main
         run: |
           python3 android/qa/check_pinned_firmware127_contract.py
           node --check android/qa/test_native_source.cjs
