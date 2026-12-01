@@ -6171,6 +6171,19 @@ static void certifyFireworksLifecycle() {
 }
 
 int main() {
+    // Separate exhaustive slider job: 12 disjoint ten-effect shards.
+    // All legacy tests still run unmodified in the default invocation.
+    const char *shard_arg=std::getenv("OT_WLED_CARTESIAN_SHARD");
+    const bool cartesian=shard_arg!=nullptr;
+    unsigned shard=0u;
+    if(cartesian) {
+        char *end=nullptr;
+        const unsigned long parsed=std::strtoul(shard_arg,&end,10);
+        if(end==shard_arg || *end || parsed>=12u) {
+            std::fprintf(stderr,"Invalid OT_WLED_CARTESIAN_SHARD\n");return 1;
+        }
+        shard=(unsigned)parsed;
+    }
     certifyFireworksLifecycle();
     certifyPinnedHarmonicPalette();
     certifyPinnedGammaRgbStage();
@@ -6313,13 +6326,15 @@ int main() {
     }
     std::printf("FX engine-wide fail-closed and absolute-off contract passed: %u cases across 120 IDs.\n",contract_cases);
 
-    unsigned checked=0;
-    unsigned mismatched_modes=0;
+    uint64_t checked=0, excluded=0, pairs=0;
+    unsigned mismatched_modes=0, mode_index=0;
     for(const RefCase& fx:refs) {
+        const unsigned index=mode_index++;
+        if(cartesian && index/10u!=shard)continue;
         bool mismatch_reported=false;
         const bool already_extended=(fx.id==89u || fx.id==44u ||
              fx.id==90u || fx.id==104u || fx.id==110u || fx.id==113u);
-        const std::vector<unsigned> zone_lengths=already_extended ?
+        const std::vector<unsigned> zone_lengths=cartesian ? std::vector<unsigned>{31u} : already_extended ?
             std::vector<unsigned>{2u,3u,7u,16u,31u,64u,255u,522u} :
             std::vector<unsigned>{2u,3u,7u,16u,31u,522u};
         for(unsigned count: zone_lengths) {
@@ -6348,13 +6363,14 @@ int main() {
                 const bool extra_speed=std::find(legacy_speeds.begin(),legacy_speeds.end(),speed)==legacy_speeds.end();
                 auto intensities=legacy_intensities;
                 if(extra_speed)intensities={128u};
-                if(count==31u && speed==127u) {
+                if(cartesian || (count==31u && speed==127u)) {
                     intensities.clear();
                     for(unsigned v=0;v<256u;v++)intensities.push_back(v);
                 }
                 for(unsigned intensity:intensities) {
                     if(new_long_profile && intensity!=128u && intensity!=255u)continue;
-                    const bool extra_profile=extra_speed ||
+                    if(cartesian)pairs++;
+                    const bool extra_profile=cartesian || extra_speed ||
                        std::find(legacy_intensities.begin(),legacy_intensities.end(),intensity)==legacy_intensities.end();
                     const std::vector<uint8_t> palette_ids=(new_long_profile||extra_profile)?
                       std::vector<uint8_t>{0u}:(fx.id==218u || fx.id==179u || fx.id==87u || fx.id==115u || fx.id==65u || fx.id==80u || fx.id==81u || fx.id==38u || fx.id==74u || fx.id==219u || fx.id==112u || fx.id==66u || fx.id==101u || fx.id==90u || fx.id==185u || fx.id==107u)?std::vector<uint8_t>{0u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,31u,45u,61u,72u}:std::vector<uint8_t>{0u};
@@ -6538,6 +6554,7 @@ int main() {
                                 mismatched_modes++;
                             }
                             if(!issue99_delta && !glitter_delta)checked++;
+                            else excluded++;
                         }
                     }
                     }
@@ -6551,9 +6568,17 @@ int main() {
         std::fprintf(stderr,"WLED direct source-parity failed in %u distinct effects; no parity release claim.\n",mismatched_modes);
         return 1;
     }
-    std::puts("Full independent slider sweeps: all 256 speed values at intensity 128 and all 256 intensity values at speed 127, 31px, default palette, 23ms; documented visual-policy exclusions retained.");
+    if(cartesian) {
+        if(pairs!=10ull*256ull*256ull) {
+            std::fprintf(stderr,"Incomplete Cartesian shard %u: %llu pairs\n",shard,(unsigned long long)pairs);return 1;
+        }
+        std::printf("PASS Cartesian shard %u: %llu effect/speed/intensity triples, 31px, default palette, 23ms, %llu compared RGB pixels, %llu intentionally excluded RGB pixels.\n",
+                    shard,(unsigned long long)pairs,(unsigned long long)checked,(unsigned long long)excluded);
+    } else {
+        std::puts("Full independent slider sweeps: all 256 speed values at intensity 128 and all 256 intensity values at speed 127, 31px, default palette, 23ms; documented visual-policy exclusions retained.");
+    }
     std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved nonzero-intensity Glitter/Solid Glitter flash policy; separate deterministic regressions cover these departures.\n");
-    std::printf("WLED source-golden gate passed: %u compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
-                checked,sizeof(refs)/sizeof(refs[0]));
+    std::printf("WLED source-golden gate passed: %llu compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
+                (unsigned long long)checked,cartesian?size_t{10}:sizeof(refs)/sizeof(refs[0]));
     return 0;
 }
