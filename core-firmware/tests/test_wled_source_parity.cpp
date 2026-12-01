@@ -6254,21 +6254,42 @@ int main() {
             if(fx.id==66u && count<3u)continue; // upstream ignition minimum needs 3 cells // upstream FX_FALLBACK_STATIC for short eyes
             /* Add near-zero and near-maximum register values: branch behavior
              * often differs at 1 and 254 even when 0 and 255 pass. */
-            for(unsigned speed:{0u,1u,16u,127u,254u,255u}) {
+            /* Preserve the original Cartesian sample matrix. Add a full
+             * independent 0..255 speed sweep at intensity 128, and a full
+             * intensity sweep at speed 127, on a representative 31px zone.
+             * These extra cases use one RGB scene, default palette and 23ms
+             * cadence; do not multiply them into every historical profile. */
+            const std::vector<unsigned> legacy_speeds={0u,1u,16u,127u,254u,255u};
+            const std::vector<unsigned> legacy_intensities={0u,1u,64u,128u,200u,254u,255u};
+            auto speeds=legacy_speeds;
+            if(count==31u) {
+                speeds.clear();
+                for(unsigned v=0;v<256u;v++)speeds.push_back(v);
+            }
+            for(unsigned speed:speeds) {
                 if(new_long_profile && speed!=127u && speed!=255u)continue;
-                for(unsigned intensity:{0u,1u,64u,128u,200u,254u,255u}) {
+                const bool extra_speed=std::find(legacy_speeds.begin(),legacy_speeds.end(),speed)==legacy_speeds.end();
+                auto intensities=legacy_intensities;
+                if(extra_speed)intensities={128u};
+                if(count==31u && speed==127u) {
+                    intensities.clear();
+                    for(unsigned v=0;v<256u;v++)intensities.push_back(v);
+                }
+                for(unsigned intensity:intensities) {
                     if(new_long_profile && intensity!=128u && intensity!=255u)continue;
-                    const std::vector<uint8_t> palette_ids=new_long_profile?
+                    const bool extra_profile=extra_speed ||
+                       std::find(legacy_intensities.begin(),legacy_intensities.end(),intensity)==legacy_intensities.end();
+                    const std::vector<uint8_t> palette_ids=(new_long_profile||extra_profile)?
                       std::vector<uint8_t>{0u}:(fx.id==218u || fx.id==179u || fx.id==87u || fx.id==115u || fx.id==65u || fx.id==80u || fx.id==81u || fx.id==38u || fx.id==74u || fx.id==219u || fx.id==112u || fx.id==66u || fx.id==101u || fx.id==90u || fx.id==185u || fx.id==107u)?std::vector<uint8_t>{0u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,31u,45u,61u,72u}:std::vector<uint8_t>{0u};
                     for(uint8_t pal:palette_ids) {
                     /* A second independent scene exercises zero-background
                      * and saturated channel paths that the original warm
                      * foreground / blue background cannot cover. */
-                    for(unsigned color_case=0u;color_case<2u;color_case++) {
+                    for(unsigned color_case=0u;color_case<(extra_profile?1u:2u);color_case++) {
                     /* Compare 8ms high-FPS, 23ms reference, and slower 42ms
                      * source render cadences without bypassing any test. */
                     for(unsigned frame_time_ms:{8u,23u,42u}) {
-                    if(new_long_profile && frame_time_ms!=23u)continue;
+                    if((new_long_profile||extra_profile) && frame_time_ms!=23u)continue;
                     source_frame_time_ms=(uint16_t)frame_time_ms;
                     const uint32_t fg=color_case?0x00ff0000u:0x007b3809u;
                     const uint32_t bg=color_case?0x00000000u:0x000358aeu;
@@ -6453,6 +6474,7 @@ int main() {
         std::fprintf(stderr,"WLED direct source-parity failed in %u distinct effects; no parity release claim.\n",mismatched_modes);
         return 1;
     }
+    std::puts("Full independent slider sweeps: all 256 speed values at intensity 128 and all 256 intensity values at speed 127, 31px, default palette, 23ms; documented visual-policy exclusions retained.");
     std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved nonzero-intensity Glitter/Solid Glitter flash policy; separate deterministic regressions cover these departures.\n");
     std::printf("WLED source-golden gate passed: %u compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
                 checked,sizeof(refs)/sizeof(refs[0]));
