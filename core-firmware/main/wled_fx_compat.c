@@ -1670,9 +1670,9 @@ static void android_frame(const ot_wled_fx_config_t *cfg,
 
 /*
  * Randomized WLED FX ports. The effect maths and update order below are
- * adapted from pinned FX.cpp; the hardware RNG is represented by a per-zone
- * reproducible software stream until the full RNG injection API is ported.
- * This is SOURCE-DERIVED behavior, not yet a random-sequence parity claim.
+ * adapted from pinned FX.cpp. Use WLED's exact bounded 8/16-bit mapping
+ * on a per-zone deterministic raw-word stream for firmware/JNI equivalence.
+ * Physical WLED hardware random sequences are not claimed identical.
  */
 static uint32_t fx_prng(ot_wled_fx_state_t *s) {
     uint32_t x=s->rng_state;
@@ -1682,13 +1682,17 @@ static uint32_t fx_prng(ot_wled_fx_state_t *s) {
     return x;
 }
 static uint8_t fx_rand8(ot_wled_fx_state_t *s,uint32_t bound) {
-    if(bound==0u)return 0u;
-    return (uint8_t)(fx_prng(s)%bound);
+    /* Pinned WLED fcn_declare.h: truncate the raw register to 8 bits,
+     * multiply by upperlimit, then shift. A zero bound still consumes
+     * a raw word, matching the upstream call's state progression. */
+    const uint32_t raw=(uint8_t)fx_prng(s);
+    return (uint8_t)((raw*bound)>>8);
 }
 static size_t fx_rand_index(ot_wled_fx_state_t *s,size_t count) {
-    /* WLED hw_random16(0) returns zero; never divide by a zero bound. */
-    if(count==0u)return 0u;
-    return (size_t)(fx_prng(s)%(uint32_t)count);
+    /* hw_random16: unsigned 32-bit multiplication, 16-bit result.
+     * The raw draw is required even for a zero upper bound. */
+    const uint32_t raw=(uint16_t)fx_prng(s);
+    return (size_t)(uint16_t)((raw*(uint32_t)count)>>16);
 }
 static uint8_t fx_new_wheel(ot_wled_fx_state_t *s,uint8_t prev) {
     /* Pinned util.cpp get_random_wheel_index: minimum circular distance 42. */
@@ -3205,10 +3209,10 @@ static void rolling_balls_frame(const ot_wled_fx_config_t *cfg,
     if(old_call==0u) {
         for(unsigned i=0u;i<16u;i++) {
             balls[i].last_bounce_update=now;
-            balls[i].velocity=20.0f*(float)(1000u+fx_prng(state)%9000u)/10000.0f;
+            balls[i].velocity=20.0f*(float)(1000u+fx_rand_index(state,9000u))/10000.0f;
             if(fx_rand8(state,256u)<128u)balls[i].velocity=-balls[i].velocity;
-            balls[i].height=(float)(fx_prng(state)%10000u)/10000.0f;
-            balls[i].mass=(float)(1000u+fx_prng(state)%9000u)/10000.0f;
+            balls[i].height=(float)fx_rand_index(state,10000u)/10000.0f;
+            balls[i].mass=(float)(1000u+fx_rand_index(state,9000u))/10000.0f;
         }
     }
     /* Pinned FastLED scale8(8, 255-speed) before source float multiplier. */
@@ -3222,7 +3226,7 @@ static void rolling_balls_frame(const ot_wled_fx_config_t *cfg,
         const float delta=(float)(now-balls[i].last_bounce_update)/cfac;
         float height=balls[i].height+balls[i].velocity*delta;
         if(height< -0.5f || height>1.5f) {
-            height=balls[i].height=(float)(fx_prng(state)%10000u)/10000.0f;
+            height=balls[i].height=(float)fx_rand_index(state,10000u)/10000.0f;
             balls[i].last_bounce_update=now;
         }
         if((height<=0.0f && balls[i].velocity<0.0f) ||
@@ -3680,11 +3684,11 @@ typedef struct {
 } ot_aurora_wave_t;
 static uint8_t aurora_random_range(ot_wled_fx_state_t *s,
                                   uint8_t low,uint8_t high) {
-    return high>low?(uint8_t)(low+fx_rand8(s,(uint32_t)high-low)):low;
+    return high>=low?(uint8_t)(low+fx_rand8(s,(uint32_t)high-low)):low;
 }
 static size_t aurora_random16_range(ot_wled_fx_state_t *s,
                                    size_t low,size_t high) {
-    return high>low?low+fx_rand_index(s,high-low):low;
+    return high>=low?low+fx_rand_index(s,high-low):low;
 }
 static void aurora_frame(const ot_wled_fx_config_t *cfg,
                          ot_wled_fx_state_t *state,uint32_t now,
@@ -5154,7 +5158,7 @@ static bool exploding_fireworks_frame(const ot_wled_fx_config_t *cfg,
         if(st->aux0==2u) {
             for(unsigned i=1u;i<sparks_count;i++) {
                 sparks[i].pos=flare->pos;sparks[i].pos_x=flare->pos_x;
-                sparks[i].vel=(float)(fx_prng(st)%20001u)/10000.0f-0.9f;
+                sparks[i].vel=(float)fx_rand_index(st,20001u)/10000.0f-0.9f;
                 if(count<32u)sparks[i].vel*=0.5f;
                 sparks[i].vel_x=0.0f;sparks[i].col=345u;
                 sparks[i].col_index=fx_rand8(st,256u);
@@ -5234,17 +5238,17 @@ static bool noise_pal_frame(const ot_wled_fx_config_t *cfg,
         st->step=now;
         const uint8_t base=fx_rand8(st,256u);
         const uint8_t min_bri=186u;
-        /* Pinned WLED FX.cpp constructs CHSV(hue,sat,value) in C++.
-         * Its GCC build evaluates arguments right-to-left: draw value
-         * before hue for each color, not the other way around.
-         * Same RNG state alone cannot prove palette parity. */
-        const uint8_t v0=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t h0=(uint8_t)(base+fx_rand8(st,64u));
-        const uint8_t v1=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t v2=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t h2=(uint8_t)(base+fx_rand8(st,92u));
+        /* Match the pinned GCC source expression's enclosing palette
+         * arguments right-to-left as well as each CHSV's value before hue.
+         * This changes only Noise Pal's effect-local draw order, not the
+         * shared palette builder, sampler, IDs or random-palette lifecycle. */
         const uint8_t v3=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
         const uint8_t h3=(uint8_t)(base+fx_rand8(st,92u));
+        const uint8_t v2=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t h2=(uint8_t)(base+fx_rand8(st,92u));
+        const uint8_t v1=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t v0=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t h0=(uint8_t)(base+fx_rand8(st,64u));
         const uint8_t hsv[12]={
             h0,255u,v0, (uint8_t)(base+128u),255u,v1,
             h2,192u,v2, h3,255u,v3};

@@ -734,10 +734,9 @@ static uint32_t ref_random32() {
     x^=x<<13;x^=x>>17;x^=x<<5;
     ref_rng_state=x;return x;
 }
-/* Default host injection is the historical modulo-aligned fixture.
- * Strict audit uses the real source fcn_declare.h mapping, fed with the
- * same deterministic raw register words to isolate bounded-RNG math. */
-static bool exact_source_rng=false;
+/* All reference comparisons use the literal source range mapping,
+ * including the dedicated lifecycle tests executed before the matrix.
+ * The historical modulo-aligned fixture is not a parity oracle. */
 namespace pinned_rng {
 #define HW_RND_REGISTER ref_random32()
 inline uint16_t hw_random16() { return HW_RND_REGISTER; };
@@ -749,20 +748,16 @@ inline uint8_t hw_random8(uint32_t lowerlimit, uint32_t upperlimit) { uint32_t r
 #undef HW_RND_REGISTER
 }
 static uint8_t hw_random8(uint32_t max=256u) {
-    if(exact_source_rng)return max==256u?pinned_rng::hw_random8():pinned_rng::hw_random8(max);
-    return max?(uint8_t)(ref_random32()%max):0u;
+    return max==256u?pinned_rng::hw_random8():pinned_rng::hw_random8(max);
 }
 static uint8_t hw_random8(uint32_t min,uint32_t max) {
-    if(exact_source_rng)return pinned_rng::hw_random8(min,max);
-    return max>min?(uint8_t)(min+(ref_random32()%(max-min))):(uint8_t)min;
+    return pinned_rng::hw_random8(min,max);
 }
 static uint16_t hw_random16(uint32_t max=65536u) {
-    if(exact_source_rng)return max==65536u?pinned_rng::hw_random16():pinned_rng::hw_random16(max);
-    return max?(uint16_t)(ref_random32()%max):0u;
+    return max==65536u?pinned_rng::hw_random16():pinned_rng::hw_random16(max);
 }
 static uint16_t hw_random16(uint32_t min,uint32_t max) {
-    if(exact_source_rng)return (uint16_t)pinned_rng::hw_random16((int32_t)min,(int32_t)max);
-    return max>min?(uint16_t)(min+(ref_random32()%(max-min))):(uint16_t)min;
+    return (uint16_t)pinned_rng::hw_random16((int32_t)min,(int32_t)max);
 }
 
 // BEGIN UPSTREAM FX.cpp functions, unchanged source bodies.
@@ -6440,8 +6435,7 @@ int main() {
     }
     std::printf("FX engine-wide fail-closed and absolute-off contract passed: %u cases across 120 IDs.\n",contract_cases);
 
-    exact_source_rng=std::getenv("OT_WLED_STRICT_RNG")!=nullptr;
-    if(exact_source_rng)std::puts("Strict source RNG: pinned hardware-register range mapping, identical deterministic raw words; no modulo substitution.");
+    std::puts("Strict source RNG: pinned hardware-register range mapping, identical deterministic raw words; no modulo substitution.");
     uint64_t checked=0, excluded=0, pairs=0;
     unsigned mismatched_modes=0, mode_index=0;
     for(const RefCase& fx:refs) {
