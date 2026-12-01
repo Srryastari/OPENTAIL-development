@@ -25,6 +25,26 @@ jobs:
       - name: 140-effect profiles, third-slot golden tests, full source and safety regressions
         run: cd core-firmware && bash tests/run-host-tests.sh
 
+  pinned-upstream-entry-provenance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact OpenTail commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - uses: actions/checkout@v4
+        with:
+          repository: wled/WLED
+          ref: 20e7a717664295eefc6ad77972cee1888d2da072
+          path: pinned-wled-upstream
+          persist-credentials: false
+      - name: Verify all 120 effect entry functions against upstream source bytes
+        run: python3 core-firmware/tests/verify_pinned_wled_entry_sources.py pinned-wled-upstream
+
   exhaustive-wled-slider-matrix:
     runs-on: ubuntu-latest
     timeout-minutes: 35
