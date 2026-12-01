@@ -17,13 +17,18 @@ assert(zoneBlock && triggerBlock && effectBlock && hardwareBlock);
 
 for(const required of [
   'project.previewZoneOffsets(id, n)',
-  'CapsuleSlider(n, 1, 10000, t,', 'finished={ applyLiveZone() }',
+  'CapsuleSlider(n, 0, 10000, t,', 'finished={ applyLiveZone() }',
   'project.editZone(id,label,n,reverse)',
   'project.setPixelColor(id,activePixel,hex)',
   'project.clearPixelColor(id,activePixel)',
   'PaletteEditor("Pixel "+activePixel',
-  'name=it', 'project.name(it)',
 ]) assert(zoneBlock.includes(required), 'Live layout regression: '+required);
+const localSettings=compose.split('private fun SettingsPage(')[1].split('private fun SettingsDiagnostics(')[0];
+assert(localSettings.includes('Title("Local project", t)') &&
+       localSettings.includes('Field(name,"Project name",t)') &&
+       localSettings.includes('name=it') && localSettings.includes('if (project.name(it)) refresh()') &&
+       !zoneBlock.includes('Field(name,"Project name",t)'),
+       'Renaming a phone project belongs in Local project settings.');
 assert(compose.includes('autoEventPreviewEffect.intValue = effectId') &&
        compose.includes('EffectsPreview(t, eventPreviewId, animateOffline=true, settingsOverride=') &&
        !compose.includes('selectedEffect.intValue = effectId') &&
@@ -71,8 +76,8 @@ for(const required of [
 for(const required of [
   'class LiveBlePreview', 'private val intervalMs = 60L', 'handler.postDelayed(drain',
   'if (!armed) return', '!ble.canControl()', 'frame.effectId !in supportedIds()',
-  'frame.brightness.coerceIn(0,24)', 'frame.paletteId', 'ble.showContinuousFx(', 'ble.showContinuousTertiaryFx(',
-  'ble.canTertiaryFx()', 'fun stop()',
+  'frame.brightness.coerceIn(0,255)', 'frame.paletteId', 'ble.showContinuousFx(', 'ble.showContinuousTertiaryFx(',
+  'ble.canTertiaryFxFor(frame.effectId,frame.paletteId)', 'fun stop()',
   'handler.removeCallbacks(drain)', 'ble.stopShow()'
 ]) assert(preview.includes(required), 'Transient hardware preview regression: '+required);
 assert(compose.includes('Text("Bluetooth · " + ble.connectionPhase()') &&
@@ -97,6 +102,15 @@ assert(compose.includes('if (offlinePreview.value) return') &&
        'Preview Offline must not issue effect or frame capture commands');
 // Only palette values actually implemented by current CORE may be sent.
 // Selecting a local-only palette must stop any stale physical palette demo.
+// Both continuous opcodes carry exactly the authorized 8-bit range.
+const encoder=fs.readFileSync('android/app/src/main/java/com/opentail/android/ContinuousFxCommand.java','utf8');
+const tertiaryEncoder=fs.readFileSync('android/app/src/main/java/com/opentail/android/TertiaryFxCommand.java','utf8');
+assert((preview.match(/frame\.brightness\.coerceIn\(0,255\)/g)||[]).length===2 &&
+       !preview.includes('frame.brightness.coerceIn(0,24)') &&
+       encoder.includes('brightness<0||brightness>255') &&
+       encoder.includes('(byte)brightness') &&
+       tertiaryEncoder.includes('ContinuousFxCommand.encode('),
+       'Full-range Show brightness must survive both wire paths; no legacy clamp');
 const palette=fs.readFileSync('android/app/src/main/java/com/opentail/android/NativePaletteEngine.kt','utf8');
 assert(palette.includes('fun coreSupports(effectId: Int, paletteId: Int): Boolean') &&
        palette.includes('BleFxPalettePolicy.isWireCandidate(effectId, paletteId)') &&
@@ -113,40 +127,66 @@ assert(previewGate &&
        previewGate.includes('!NativePaletteEngine.coreSupports(effectId, paletteId)') &&
        previewGate.indexOf('!NativePaletteEngine.coreSupports(effectId, paletteId)') <
          previewGate.indexOf('livePreview.arm()') &&
-       previewGate.includes('livePreview.detach()') &&
+       previewGate.includes('livePreview.stop()') &&
        previewGate.includes('liveArmed.value = false') &&
        effectBlock.includes('previewCurrentEffect(id)') &&
-       compose.includes('NativePaletteEngine.corePreviewPalette(effectId, paletteId)'),
+       previewGate.includes('val paletteId = OfflinePreviewSettings.read(effectId)') &&
+       previewGate.includes('paletteId = paletteId, // Exact validated selection'),
   'Owner-triggered Effects preview must reject unsupported palettes before arming BLE without silent fallback');
 assert(compose.includes('supportedIds.value = emptySet() // never reuse another CORE\'s FX capability list'),
        'Disconnect must clear stale effect capability ownership');
 
 assert(compose.includes('if (!livePreview.isArmed())') &&
-       compose.includes('if (!ble.canControl() || supportedIds.value.isEmpty()) return'),
+       previewGate.includes('if (!ble.canControl()) return') &&
+       previewGate.includes('if (supportedIds.value.isEmpty()) {') &&
+       previewGate.includes('queuedShowPlayEffect=effectId') &&
+       previewGate.includes('ble.readFxCapabilities()') &&
+       previewGate.indexOf('if (!ble.canControl()) return') < previewGate.indexOf('livePreview.arm()'),
   'Owner-authorized live preview must retain secure gated arming; editor selection alone never starts live Show Mode.');
 assert(!compose.includes('Preview live on CORE bench') &&
        compose.includes('Every editor is live.'),
   'No optional Live Edit Mode toggle permitted in Android.');
 assert(!preview.includes('saveOutput(') && !preview.includes('fxPreset('),
   'Live FX preview cannot use NVS config or preset writes.');
-assert(compose.includes('if (liveArmed.value)') && compose.includes('livePreview.stop()'),
- 'Live hardware preview must STOP on activity background/exit.');
+assert(previewGate.includes('if (liveArmed.value)') && previewGate.includes('livePreview.stop()'),
+ 'Rejected current selection must stop obsolete physical playback; lifecycle detach remains separate.');
 assert(hardwareBlock.includes('fun adjustZone(') &&
        hardwareBlock.includes('fun adjustOutput(') &&
-       hardwareBlock.includes('ValueSlider("Next start · zero-based"') &&
-       hardwareBlock.includes('next.put("pixels", total)') &&
-       hardwareBlock.includes('it.put("pixels", remaining)') &&
+       hardwareBlock.includes('ValueSlider("Start pixel · zero-based"') &&
+       hardwareBlock.includes('next.put("pixels",total)') &&
+       hardwareBlock.includes('it.put("pixels",remaining)') &&
+       hardwareBlock.includes('if(!it.optBoolean("v4_advanced",false)||next.length()==0)') &&
        hardwareBlock.includes('structureVersion++') &&
-       hardwareBlock.includes('BleConfigCodec.MAX_LEDS_PER_OUTPUT') &&
+       hardwareBlock.includes('PanelV4DraftCodec.MAX_LEDS') &&
        !hardwareBlock.includes('623') &&
-       hardwareBlock.includes('PixelStrip(t,'),
-       'Live hardware draft cursor/total/visual preview must recompute with each slider gesture.');
-assert(hardwareBlock.includes('ble.saveOutput(index, draftText)') &&
-       hardwareBlock.includes('BleConfigCodec.encode(JSONObject(draftText))') &&
-       hardwareBlock.includes('Save to CORE · verify readback'),
- 'Persistent hardware mapping requires explicit validated commit and readback.');
+       !hardwareBlock.includes('PixelStrip(t,') &&
+       hardwareBlock.includes('layoutLiveEditPending.value=true') &&
+       hardwareBlock.includes('fun applyPhysicalRanges(next: JSONObject): Boolean') &&
+       hardwareBlock.includes('next.put("v4_advanced",true)') &&
+       hardwareBlock.includes('item.put("start",nextStart)') &&
+       hardwareBlock.includes('next.put("pixels",maxOf(next.optInt("pixels",0),end))') &&
+       hardwareBlock.includes('outputDrafts[index] = draftText') &&
+       compose.includes('queuePanelGeometryDraftUpdate()'),
+       'Live hardware draft cursor/total and shared volatile preview must recompute with each slider gesture without duplicate UI.');
+assert(hardwareBlock.includes('panelSaveQueuedLane=index') &&
+       compose.includes('ble.savePanelV4(lane,requested,expected)') &&
+       hardwareBlock.includes('PanelV4DraftCodec.encode(index,frozen,saved)') &&
+       hardwareBlock.includes('val saved=editorLayout ?: return@Pill') &&
+       hardwareBlock.includes('panelSaveDraftBase=saved') &&
+       hardwareBlock.includes('outputCountText.toIntOrNull()!=frozen.getInt("pixels")') &&
+       compose.includes('if(!snapshot.sameSavedLayout(expected))') &&
+       ble.includes('!base.sameSavedLayout(expected)') &&
+       !hardwareBlock.includes('throw IllegalStateException("Waiting for the controller layout")') &&
+       hardwareBlock.includes('savingOutput.intValue=index') &&
+       hardwareBlock.includes('if(savingOutput.intValue<0 && outputMessage.value.isNotBlank())') &&
+       !hardwareBlock.includes('Caption("Saving…') &&
+       hardwareBlock.includes('"Saving…" else "Save"') &&
+       compose.includes('val completedSave = index == savingOutput.intValue') &&
+       ble.includes('Arrays.equals(panelSaveWire,snapshot.wire)'),
+  'Single Save must validate its draft, show Saving until CORE acknowledgement and require identical readback.');
 assert(ble.includes('frameCapture.cancel();clearPreviewCommand();palette.reset(); // GATT close may never produce a disconnect callback') &&
-       compose.includes('outputs.clear() // readback from a disconnected/unauthorized controller') &&
+       compose.includes('outputs.clear() // controller readback is no longer trusted; keep unsaved outputDrafts') &&
+       compose.includes('outputDrafts[index] = confirmed.toString()') &&
        ble.includes('||fxCapsBusy||infoReadPending||triggerMapBusy||frameCapture.busy()||palette.busy()||nextPacket!=null||authPending||pairPending||challengePending'),
        'Disconnect and GATT operation sequencing regression');
 assert(ble.includes('void showFx(') && ble.includes('void stopShow()'),
@@ -172,6 +212,23 @@ assert(ble.includes('pendingPacket = null; nextPacket = null; afterStopPacket = 
        ble.includes('private void recoverStalledGatt(BluetoothGatt owner, String reason)'),
   'Post-STOP queue must reset on adapter off, reconnect and disconnect');
 assert(qa.includes('test_native_source.cjs'), 'Release QA disconnected.');
+// Owner P0: Show Modes must never silently discard the only Play gesture.
+// The UI must expose a discoverable STOP and report the actual serialized
+// FX reply, not infer light output from a GATT write or Pixel Probe.
+const showModeScreen = compose.split('private fun ShowModesPage(t: Tone) {')[1]
+  ?.split('private fun effectLabel(')[0];
+assert(showModeScreen &&
+  showModeScreen.includes('Pill("Play", t, enabled=chosen >= 0, strong=true) { playShowMode(chosen) }') &&
+  showModeScreen.includes('Pill("Stop", t) { stopControllerShow() }') &&
+  showModeScreen.includes('Caption(showModeNotice.value, t)') &&
+  compose.includes('private fun playShowMode(effectId: Int)') &&
+  compose.includes('queuedShowPlayEffect = null // STOP cancels a deferred Play/capabilities read.') &&
+  compose.includes('showModeNotice.value = "Show not sent: CORE effect catalog is unavailable; tap Play to retry"') &&
+  compose.includes('ble.setShowCommandListener { result ->') &&
+  ble.includes('showCommandNotice(pendingPacket,response); // The actual serialized CORE reply.') &&
+  ble.includes('showCommandNotice(pendingPacket,"ERR GATT WRITE");'),
+  'Show Modes must expose Play + Stop, actionable preflight failures, and real CORE reply feedback.');
+
 console.log('PASS: live authoring pixel/zone/trigger/effect contract; continuous authenticated CORE playback; no NVS writes on edit.');
 
  // PR90 bench regression: the existing physical controls and authenticated
@@ -182,9 +239,9 @@ console.log('PASS: live authoring pixel/zone/trigger/effect contract; continuous
         !controllerEditor.includes('if(liveArmed.value && slot < 2)') &&
         controllerEditor.includes('if(key in setOf("speed","intensity","brightness"))') &&
         controllerEditor.includes('previewCurrentEffect(id)') &&
-        compose.includes('tertiary = if (TertiaryFxCommand.supported(effectId)') &&
+        compose.includes('tertiary = if (ShowSelectionGate.thirdApplies(effectId,paletteId)') &&
         preview.includes('ble.showContinuousTertiaryFx(') &&
-        preview.includes('ble.canTertiaryFx()'),
+        preview.includes('ble.canTertiaryFxFor(frame.effectId,frame.paletteId)'),
         'Authenticated effect edits must not require an already-armed preview');
  assert(compose.includes('liveChainMask.intValue = mask\n                                offlinePreview.value = false') &&
         compose.includes('liveZoneMask.intValue = mask\n                            offlinePreview.value = false') &&
@@ -207,6 +264,18 @@ console.log('PASS: live authoring pixel/zone/trigger/effect contract; continuous
         compose.includes('.then(if(label=="Firmware") Modifier.clickable(onClick=action) else Modifier)'),
         'Authorization belongs on Home; Firmware row is tappable');
  assert(!compose.includes('Title("CORE Output Manager"') &&
-        compose.includes('Text("Controller output"') &&
+        compose.includes('Text("Output",color=t.fg') &&
         releaseSettings.includes('if(mappingExpanded) CoreTriggerMappingPage(t)'),
         'Output editing inline; developer input map only in Firmware');
+
+assert(hardwareBlock.includes('ble.readPanelLaneSnapshot(index)') &&
+       hardwareBlock.includes('Pill(if (savingOutput.intValue == index) "Saving…" else "Save"') &&
+       hardwareBlock.includes('if(outputToolsOpen)') &&
+       compose.includes('if(advancedOpen) {') &&
+       compose.includes('layoutLiveEditPending.value=true') &&
+       project.includes('updateZoneOrganization(String id, String field, String text)'),
+       hardwareBlock.includes('Pill("Remove zone",t)') &&
+       hardwareBlock.includes('if(outputToolsOpen) Pill("Test Solid Red') &&
+       hardwareBlock.includes('if(outputToolsOpen) Pill("Check first LED') &&
+       compose.includes('lastAutoGeometryRefresh.intValue!=modelRevision'),
+       'Owner minimal Layout: single output chooser, visible removal, diagnostics under More, bounded auto-reload');

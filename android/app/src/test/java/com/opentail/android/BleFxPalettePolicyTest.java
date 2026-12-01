@@ -8,6 +8,24 @@ public class BleFxPalettePolicyTest {
     private static final int[] PALETTE_EFFECTS = {
         38,65,66,74,80,81,87,90,101,107,112,115,179,185,218,219
     };
+    @Test public void livePickerOffersExactSupportedChoicesWithoutInventingCustomSlots() {
+        for(int effect:PALETTE_EFFECTS){
+            assertTrue(BleFxPalettePolicy.hasLivePaletteControl(effect,0));
+            for(int palette=0;palette<=72;palette++)
+                assertTrue(BleFxPalettePolicy.selectableLive(effect,palette,-1));
+            for(int palette=73;palette<=255;palette++)
+                assertEquals(palette==199,BleFxPalettePolicy.selectableLive(effect,palette,199));
+        }
+        assertFalse(BleFxPalettePolicy.hasLivePaletteControl(0,0));
+        assertFalse(BleFxPalettePolicy.hasLivePaletteControl(1,0));
+        assertTrue(BleFxPalettePolicy.hasLivePaletteControl(1,4)); // recover invalid old selection
+        assertTrue(BleFxPalettePolicy.selectableLive(1,0,-1));
+        assertFalse(BleFxPalettePolicy.selectableLive(1,4,-1));
+        assertTrue(BleFxPalettePolicy.hasLivePaletteControl(32768,0));
+        for(int palette=0;palette<=255;palette++)
+            assertEquals(palette==0||(palette>=2&&palette<=4),
+                BleFxPalettePolicy.selectableLive(32768,palette,200));
+    }
     @Test public void everyAdvertisedWledPaletteModeAcceptsFirmwareIdRange() {
         for (int effect : PALETTE_EFFECTS)
             for (int palette : new int[]{0,1,2,4,72,73,127,128,200})

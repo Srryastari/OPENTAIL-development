@@ -14,12 +14,21 @@ public class ContinuousFxCommandTest {
   assertEquals(9,p[2]&255);assertEquals(128,p[3]&255);
   assertEquals(0,p[16]);assertEquals(1,p[4]);
  }
+ @Test public void allBrightnessValuesAndEffectReselectionAreExact(){
+  for(int brightness=0;brightness<=255;brightness++){
+   for(int id:new int[]{0,28,9,28,32777,0}){
+    byte[] p=ContinuousFxCommand.encode(id,1,1,255,0,0,0,0,0,brightness,128,128,0);
+    assertEquals(id,(p[2]&255)|((p[3]&255)<<8));
+    assertEquals(brightness,p[12]&255);
+   }
+  }
+ }
  @Test public void invalidCommandsCannotBeEncoded(){
   for(int chains:new int[]{0,4})try{
    ContinuousFxCommand.encode(0,chains,1,255,0,0,0,0,0,24,128,128,0);
    fail("bad target");
   }catch(IllegalArgumentException expected){}
-  try {ContinuousFxCommand.encode(0,1,1,255,0,0,0,0,0,33,128,128,0);fail("brightness");}
+  try {ContinuousFxCommand.encode(0,1,1,255,0,0,0,0,0,256,128,128,0);fail("brightness");}
   catch(IllegalArgumentException expected){}
   try {ContinuousFxCommand.encode(0,1,1,255,0,0,0,0,0,24,128,128,200);fail("unsupported palette");}
   catch(IllegalArgumentException expected){}

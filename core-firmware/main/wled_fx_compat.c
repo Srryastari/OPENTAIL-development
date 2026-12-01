@@ -198,9 +198,10 @@ static void palette_gradient(ot_wled_palette16_t *p,unsigned start,
         r+=dr;g+=dg;blue+=db;
     }
 }
-bool ot_wled_palette_build(uint8_t id,ot_wled_rgb_t primary,
+static bool ot_wled_palette_build_internal(uint8_t id,
+                           ot_wled_rgb_t primary,
                            ot_wled_rgb_t secondary,ot_wled_rgb_t tertiary,
-                           ot_wled_palette16_t *out) {
+                           bool tertiary_set,ot_wled_palette16_t *out) {
     if(!out)return false;
     ot_wled_palette16_t next={0};
     if(id==0u || id==6u) {
@@ -226,7 +227,7 @@ bool ot_wled_palette_build(uint8_t id,ot_wled_rgb_t primary,
         palette_gradient(&next,0u,tertiary,8u,secondary);
         palette_gradient(&next,8u,secondary,15u,primary);
     } else if(id==5u) {
-        const bool has_third=tertiary.r||tertiary.g||tertiary.b;
+        const bool has_third=tertiary_set;
         for(unsigned i=0;i<16u;i++) {
             next.entries[i]=i<5u?primary:
                             i<10u?secondary:
@@ -239,6 +240,17 @@ bool ot_wled_palette_build(uint8_t id,ot_wled_rgb_t primary,
     *out=next;
     return true;
 }
+/* Backward-compatible helper for callers without a presence bit. The
+ * renderer uses tertiary_set so an authored RGB black is distinct from an
+ * absent third color. */
+bool ot_wled_palette_build(uint8_t id,ot_wled_rgb_t primary,
+                           ot_wled_rgb_t secondary,ot_wled_rgb_t tertiary,
+                           ot_wled_palette16_t *out) {
+    const bool tertiary_set=tertiary.r!=0u||tertiary.g!=0u||tertiary.b!=0u;
+    return ot_wled_palette_build_internal(id,primary,secondary,tertiary,
+                                          tertiary_set,out);
+}
+
 /* WLED colors.cpp generateRandomPalette(): four independent CHSV colors
  * form a CRGBPalette16 with stops at 0, 5, 10, 15. Source RNG and gradual
  * palette transitions are intentionally not invented here. */
@@ -419,15 +431,26 @@ bool ot_wled_palette_random_tick(ot_wled_palette_random_t *state,
 /* The global random/custom palette is generated and resolved by its owner.
  * Rendering only reads the caller's frame-stable snapshot. No per-zone random
  * generator, hidden cache, or stateful palette fallback is introduced. */
-static bool fx_palette_build(const ot_wled_fx_config_t *cfg,uint8_t id,
+static bool fx_palette_build_with_tertiary(
+                             const ot_wled_fx_config_t *cfg,uint8_t id,
                              ot_wled_rgb_t primary,ot_wled_rgb_t secondary,
-                             ot_wled_rgb_t tertiary,ot_wled_palette16_t *out) {
+                             ot_wled_rgb_t tertiary,bool tertiary_set,
+                             ot_wled_palette16_t *out) {
     if((id==1u||id>72u)&&id==cfg->palette_id) {
         if(!cfg->resolved_palette||!out)return false;
         *out=*cfg->resolved_palette;
         return true;
     }
-    return ot_wled_palette_build(id,primary,secondary,tertiary,out);
+    return ot_wled_palette_build_internal(id,primary,secondary,tertiary,
+                                          tertiary_set,out);
+}
+/* Preserve the legacy helper behavior for palette callers that only have RGB. */
+static bool fx_palette_build(const ot_wled_fx_config_t *cfg,uint8_t id,
+                             ot_wled_rgb_t primary,ot_wled_rgb_t secondary,
+                             ot_wled_rgb_t tertiary,ot_wled_palette16_t *out) {
+    const bool tertiary_set=tertiary.r!=0u||tertiary.g!=0u||tertiary.b!=0u;
+    return fx_palette_build_with_tertiary(cfg,id,primary,secondary,tertiary,
+                                          tertiary_set,out);
 }
 
 /* WLED pinned colors.cpp generateRandomPalette() target evaluation
@@ -588,6 +611,29 @@ ot_wled_rgb_t ot_wled_gamma_rgb(ot_wled_rgb_t c,
     if(!tables)return c;
     const uint8_t *g=inverse?tables->inverse:tables->forward;
     return (ot_wled_rgb_t){g[c.r],g[c.g],g[c.b]};
+}
+
+/* Only the implemented, source-proven tertiary consumers. Six other
+ * metadata-declared third positions belong to optional overlays or source
+ * options that the current isolated 1D profile does not implement. */
+bool ot_wled_fx_tertiary_supported(uint16_t id){
+    switch(id){
+      case OT_WLED_CHASE_COLOR:
+      case OT_WLED_CHASE_RANDOM:
+      case OT_WLED_COLORFUL:
+      case OT_WLED_TWO_DOTS:
+      case OT_WLED_RUNNING_DUAL:
+      case OT_WLED_TRICOLOR_CHASE:
+      case OT_WLED_TRICOLOR_WIPE:
+      case OT_WLED_TRICOLOR_FADE:
+      case OT_WLED_SOLID_PATTERN_TRI:
+      case OT_WLED_GLITTER:
+      case OT_WLED_SOLID_GLITTER:
+      case OT_WLED_AURORA:
+      case OT_WLED_POPCORN:
+        return true;
+      default:return false;
+    }
 }
 
 /* Parse the color-role segment of source-pinned WLED metadata. Retain
@@ -1260,7 +1306,11 @@ static void chase_frame(const ot_wled_fx_config_t *cfg,
     if(cfg->effect_id==OT_WLED_CHASE_RAINBOW) {
         uint32_t sep=256u/(uint32_t)count;
         if(sep==0u)sep=1u;
-        base=wheel_rgb((uint8_t)((state->step*sep+call)&255u));
+        /* A truly black user background is an OFF region, not a hidden
+         * rainbow backlight. Preserve the source wheel when BG is nonzero. */
+        base=(cfg->background.r||cfg->background.g||cfg->background.b)?
+             wheel_rgb((uint8_t)((state->step*sep+call)&255u)):
+             (ot_wled_rgb_t){0,0,0};
         c3=cfg->background;
     } else if(cfg->effect_id==OT_WLED_CHASE_RAINBOW_WHITE) {
         const uint32_t n=state->step,m=(n+1u)%(uint32_t)count;
@@ -1620,9 +1670,9 @@ static void android_frame(const ot_wled_fx_config_t *cfg,
 
 /*
  * Randomized WLED FX ports. The effect maths and update order below are
- * adapted from pinned FX.cpp; the hardware RNG is represented by a per-zone
- * reproducible software stream until the full RNG injection API is ported.
- * This is SOURCE-DERIVED behavior, not yet a random-sequence parity claim.
+ * adapted from pinned FX.cpp. Use WLED's exact bounded 8/16-bit mapping
+ * on a per-zone deterministic raw-word stream for firmware/JNI equivalence.
+ * Physical WLED hardware random sequences are not claimed identical.
  */
 static uint32_t fx_prng(ot_wled_fx_state_t *s) {
     uint32_t x=s->rng_state;
@@ -1632,13 +1682,17 @@ static uint32_t fx_prng(ot_wled_fx_state_t *s) {
     return x;
 }
 static uint8_t fx_rand8(ot_wled_fx_state_t *s,uint32_t bound) {
-    if(bound==0u)return 0u;
-    return (uint8_t)(fx_prng(s)%bound);
+    /* Pinned WLED fcn_declare.h: truncate the raw register to 8 bits,
+     * multiply by upperlimit, then shift. A zero bound still consumes
+     * a raw word, matching the upstream call's state progression. */
+    const uint32_t raw=(uint8_t)fx_prng(s);
+    return (uint8_t)((raw*bound)>>8);
 }
 static size_t fx_rand_index(ot_wled_fx_state_t *s,size_t count) {
-    /* WLED hw_random16(0) returns zero; never divide by a zero bound. */
-    if(count==0u)return 0u;
-    return (size_t)(fx_prng(s)%(uint32_t)count);
+    /* hw_random16: unsigned 32-bit multiplication, 16-bit result.
+     * The raw draw is required even for a zero upper bound. */
+    const uint32_t raw=(uint16_t)fx_prng(s);
+    return (size_t)(uint16_t)((raw*(uint32_t)count)>>16);
 }
 static uint8_t fx_new_wheel(ot_wled_fx_state_t *s,uint8_t prev) {
     /* Pinned util.cpp get_random_wheel_index: minimum circular distance 42. */
@@ -1792,19 +1846,43 @@ static void fx_traffic_light(const ot_wled_fx_config_t *cfg,
         state->step=now;
     }
 }
+/* OpenTail owner-approved visual policy for IDs 87/103 ONLY.
+ * WLED's one-pixel maximum and 8-bit intensity probability are retained.
+ * Hold each flash opportunity for at least 15 ms in render time; do not
+ * generate catch-up flashes that cannot be displayed. Preserve color,
+ * position, and timing across live brightness and palette changes.
+ * Background contrast is 51/255; sparkles retain full requested brightness.
+ * No new allocation, state ABI, global frame timing or palette changes. */
+#define OT_GLITTER_BACKGROUND_SCALE 51u
+static uint32_t glitter_hash(uint32_t x) {
+    x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
+    return x;
+}
+static void glitter_flash(const ot_wled_fx_config_t *cfg,
+                          ot_wled_fx_state_t *state,uint32_t now,
+                          ot_wled_rgb_t *pixels,size_t count) {
+    if(!count||!cfg->intensity)return;
+    if(!state->aux0 || (uint32_t)(now-state->step)>=15u) {
+        state->step=now;
+        state->aux0=1u;
+    }
+    const uint32_t rng=state->rng_state?state->rng_state:0x73A11C5Du;
+    const uint32_t seed=glitter_hash(rng^state->step^0x87a103u);
+    /* WLED: intensity > random8(), i.e. 255/256 at maximum.
+     * Hold the draw and location until the next rendered opportunity. */
+    if(cfg->intensity<=(uint8_t)seed)return;
+    const ot_wled_rgb_t color=scaled(cfg->tertiary_set?cfg->tertiary:
+        (ot_wled_rgb_t){255u,255u,255u},cfg->brightness);
+    const size_t pos=glitter_hash(seed^0x9e3779b9u)%count;
+    pixels[pos]=color;
+}
 static void fx_solid_glitter(const ot_wled_fx_config_t *cfg,
-                              ot_wled_fx_state_t *state,
+                              ot_wled_fx_state_t *state,uint32_t now,
                               ot_wled_rgb_t *pixels,size_t count) {
-    const ot_wled_rgb_t bg=scaled(cfg->foreground,cfg->brightness);
-    /* Legacy two-color request used source default white glitter. With
-     * tertiary_set, even explicit RGB 0/0/0 is respected (never lifted). */
-    const ot_wled_rgb_t glitter=scaled(
-        cfg->tertiary_set?cfg->tertiary:(ot_wled_rgb_t){255,255,255},
-        cfg->brightness);
+    const ot_wled_rgb_t bg=scaled(scaled(cfg->foreground,cfg->brightness),
+                                  OT_GLITTER_BACKGROUND_SCALE);
     for(size_t i=0;i<count;i++)pixels[i]=bg;
-    /* FX.cpp glitter_base(): strict intensity > hw_random8 comparison. */
-    if(cfg->intensity>fx_rand8(state,256u))
-        pixels[fx_rand_index(state,count)]=glitter;
+    glitter_flash(cfg,state,now,pixels,count);
 }
 
 /*
@@ -1822,8 +1900,13 @@ static void chase_random_frame(const ot_wled_fx_config_t *cfg,
     }
     state->step=(uint32_t)a;
     const size_t width=1u+(((uint32_t)cfg->intensity*(uint32_t)count)>>10);
-    const ot_wled_rgb_t base=scaled(wheel_rgb((uint8_t)state->aux0),cfg->brightness);
-    const ot_wled_rgb_t old=scaled(wheel_rgb((uint8_t)state->aux1),cfg->brightness);
+    /* Source wheel remains available with an authored nonblack BG.
+     * Explicit #000000 means moving-color-only for the owner preview. */
+    const bool off_bg=!(cfg->background.r||cfg->background.g||cfg->background.b);
+    const ot_wled_rgb_t base=scaled(off_bg?(ot_wled_rgb_t){0,0,0}:
+                       wheel_rgb((uint8_t)state->aux0),cfg->brightness);
+    const ot_wled_rgb_t old=scaled(off_bg?(ot_wled_rgb_t){0,0,0}:
+                       wheel_rgb((uint8_t)state->aux1),cfg->brightness);
     const ot_wled_rgb_t fg=scaled(cfg->foreground,cfg->brightness);
     const ot_wled_rgb_t third=scaled(cfg->tertiary_set?
                                      cfg->tertiary:cfg->foreground,cfg->brightness);
@@ -2078,11 +2161,20 @@ static uint8_t fx_cos8(uint8_t phase) {
  * primary (SEGCOLOR0) with its per-pixel beat-derived brightness. */
 static void bpm_frame(const ot_wled_fx_config_t *cfg,uint32_t now,
                       ot_wled_rgb_t *pixels,size_t count) {
-    const uint8_t phase=(uint8_t)(now/20u);
+    /* WLED's 8-bit phase subtraction wraps 0->255 at the low edge,
+     * producing full-brightness flashes and a hard 5.12s wrap that the
+     * owner saw as BPM stutter. Retain the beat rate and 1D offset but
+     * reflect the travel ramp and saturate brightness instead of wrapping.
+     * This intentional visual correction has a separate source golden. */
+    const uint32_t travel=(now/20u)&511u;
+    const uint32_t phase=travel<256u?travel:511u-travel;
     const uint8_t beat=fx_beatsin8(cfg->speed,64u,255u,now);
     for(size_t i=0;i<count;i++) {
-        const uint8_t intensity=(uint8_t)((uint32_t)beat-phase+i*10u);
-        pixels[i]=scaled(fx_video_fade(cfg->foreground,intensity),cfg->brightness);
+        int32_t level=(int32_t)beat-(int32_t)phase+(int32_t)(i*10u);
+        if(level<0)level=0;
+        if(level>255)level=255;
+        pixels[i]=scaled(fx_video_fade(cfg->foreground,(uint8_t)level),
+                         cfg->brightness);
     }
 }
 /* Source mode_lake() palette=0: keep WLED's signed-range beatsin8
@@ -3098,10 +3190,10 @@ static void rolling_balls_frame(const ot_wled_fx_config_t *cfg,
     if(old_call==0u) {
         for(unsigned i=0u;i<16u;i++) {
             balls[i].last_bounce_update=now;
-            balls[i].velocity=20.0f*(float)(1000u+fx_prng(state)%9000u)/10000.0f;
+            balls[i].velocity=20.0f*(float)(1000u+fx_rand_index(state,9000u))/10000.0f;
             if(fx_rand8(state,256u)<128u)balls[i].velocity=-balls[i].velocity;
-            balls[i].height=(float)(fx_prng(state)%10000u)/10000.0f;
-            balls[i].mass=(float)(1000u+fx_prng(state)%9000u)/10000.0f;
+            balls[i].height=(float)fx_rand_index(state,10000u)/10000.0f;
+            balls[i].mass=(float)(1000u+fx_rand_index(state,9000u))/10000.0f;
         }
     }
     /* Pinned FastLED scale8(8, 255-speed) before source float multiplier. */
@@ -3115,7 +3207,7 @@ static void rolling_balls_frame(const ot_wled_fx_config_t *cfg,
         const float delta=(float)(now-balls[i].last_bounce_update)/cfac;
         float height=balls[i].height+balls[i].velocity*delta;
         if(height< -0.5f || height>1.5f) {
-            height=balls[i].height=(float)(fx_prng(state)%10000u)/10000.0f;
+            height=balls[i].height=(float)fx_rand_index(state,10000u)/10000.0f;
             balls[i].last_bounce_update=now;
         }
         if((height<=0.0f && balls[i].velocity<0.0f) ||
@@ -3164,7 +3256,11 @@ static void popcorn_frame(const ot_wled_fx_config_t *cfg,
     }
     const ot_wled_rgb_t bg=scaled(cfg->background,cfg->brightness);
     const ot_wled_rgb_t fg=scaled(cfg->foreground,cfg->brightness);
-    for(size_t i=0;i<count;i++)pixels[i]=bg;
+    /* Match WLED: an authored third color clears Popcorn to black; the
+     * legacy two-color path retains its configured background. */
+    const ot_wled_rgb_t clear=cfg->tertiary_set?
+        (ot_wled_rgb_t){0u,0u,0u}:bg;
+    for(size_t i=0;i<count;i++)pixels[i]=clear;
     float gravity=-0.0001f-(float)cfg->speed/200000.0f;
     gravity*=(float)count;
     unsigned num_popcorn=(unsigned)cfg->intensity*max_popcorn/255u;
@@ -3180,12 +3276,22 @@ static void popcorn_frame(const ot_wled_fx_config_t *cfg,
             popcorn[i].vel=sqrtf(-2.0f*gravity*(float)peak);
             /* Palette=0, no tertiary: pinned source consumes a random
              * color-slot draw and maps every slot to primary. */
-            (void)fx_rand8(state,3u);
-            popcorn[i].col_index=0u;
+            const uint8_t source_slot=fx_rand8(state,3u);
+            /* Legacy default palette maps every source slot to FG.
+             * An explicitly enabled third RGB config instead maps the
+             * source-drawn index to its authored three source colors. */
+            popcorn[i].col_index=cfg->tertiary_set?source_slot:0u;
         }
         if(popcorn[i].pos>=0.0f) {
             const size_t index=(size_t)popcorn[i].pos;
-            if(index<count)pixels[index]=fg;
+            if(index<count){
+                ot_wled_rgb_t color=fg;
+                if(cfg->tertiary_set && popcorn[i].col_index==1u)
+                    color=bg;
+                else if(cfg->tertiary_set && popcorn[i].col_index==2u)
+                    color=scaled(cfg->tertiary,cfg->brightness);
+                pixels[index]=color;
+            }
         }
     }
 }
@@ -3559,11 +3665,11 @@ typedef struct {
 } ot_aurora_wave_t;
 static uint8_t aurora_random_range(ot_wled_fx_state_t *s,
                                   uint8_t low,uint8_t high) {
-    return high>low?(uint8_t)(low+fx_rand8(s,(uint32_t)high-low)):low;
+    return high>=low?(uint8_t)(low+fx_rand8(s,(uint32_t)high-low)):low;
 }
 static size_t aurora_random16_range(ot_wled_fx_state_t *s,
                                    size_t low,size_t high) {
-    return high>low?low+fx_rand_index(s,high-low):low;
+    return high>=low?low+fx_rand_index(s,high-low):low;
 }
 static void aurora_frame(const ot_wled_fx_config_t *cfg,
                          ot_wled_fx_state_t *state,uint32_t now,
@@ -3574,8 +3680,11 @@ static void aurora_frame(const ot_wled_fx_config_t *cfg,
     if(!data)return;
     ot_wled_palette16_t palette;
     const uint8_t id=cfg->palette_id?cfg->palette_id:50u;
-    if(!fx_palette_build(cfg,id,cfg->foreground,
-               cfg->background,(ot_wled_rgb_t){0,0,0},&palette))return;
+    /* Aurora's authored third slot is consumed by explicit three-color
+     * palette modes, not by the default Aurora palette ID 50. */
+    if(!fx_palette_build_with_tertiary(cfg,id,cfg->foreground,
+               cfg->background,cfg->tertiary_set?cfg->tertiary:
+               (ot_wled_rgb_t){0,0,0},cfg->tertiary_set,&palette))return;
     for(unsigned w=0;w<waves;w++) {
         ot_aurora_wave_t *wave=&data[w];
         if(wave->alive) {
@@ -3827,8 +3936,8 @@ static void blends_frame(const ot_wled_fx_config_t *cfg,
     }
 }
 
-/* Source-pinned mode_glitter() + glitter_base() for paletteBlend=0,
- * Overlay=false, tertiary glitter color unset (ULTRAWHITE).
+/* Source-pinned mode_glitter() background for paletteBlend=0.
+ * OpenTail glitter_flash() is the documented owner-approved flash policy.
  * Source metadata chooses Rainbow palette 11 until explicitly overridden. */
 static void glitter_frame(const ot_wled_fx_config_t *cfg,
                           ot_wled_fx_state_t *state,uint32_t now,
@@ -3851,12 +3960,9 @@ static void glitter_frame(const ot_wled_fx_config_t *cfg,
         pixels[i]=scaled(ot_wled_palette_sample(&palette,(uint8_t)color_index,
             255u,OT_WLED_PALETTE_LINEAR),
             cfg->brightness);
+        pixels[i]=scaled(pixels[i],OT_GLITTER_BACKGROUND_SCALE);
     }
-    if(cfg->intensity>fx_rand8(state,256u)) {
-        const size_t pos=fx_rand_index(state,count);
-        pixels[pos]=scaled(cfg->tertiary_set?cfg->tertiary:
-                     (ot_wled_rgb_t){255u,255u,255u},cfg->brightness);
-    }
+    glitter_flash(cfg,state,now,pixels,count);
 }
 
 /* Pinned FX.cpp mode_FlowStripe() for a single 1D zone. Its mcol=3
@@ -4090,8 +4196,10 @@ typedef struct {
     uint16_t previous_r, previous_g, previous_b;
 } ot_tv_state_t;
 
-static uint16_t tv_rand16_range(ot_wled_fx_state_t *s,uint32_t lo,uint32_t hi) {
-    return (uint16_t)(hi>lo ? lo+fx_prng(s)%(hi-lo) : lo);
+static uint32_t tv_rand16_range(ot_wled_fx_state_t *s,uint32_t lo,uint32_t hi) {
+    /* The source TV scene duration can exceed UINT16_MAX. Never
+     * truncate a 32-bit millisecond interval to 16 bits. */
+    return (uint32_t)(hi>lo ? lo+fx_prng(s)%(hi-lo) : lo);
 }
 static uint8_t tv_rand8_range(ot_wled_fx_state_t *s,uint32_t lo,uint32_t hi) {
     return (uint8_t)(hi>lo ? lo+fx_prng(s)%(hi-lo) : lo);
@@ -4118,8 +4226,12 @@ static void tv_simulator_frame(const ot_wled_fx_config_t *cfg,
     }
     if(now-tv->scene_start>=tv->scene_duration || state->aux1==0u) {
         tv->scene_start=now;
-        tv->scene_duration=tv_rand16_range(state,60u*250u*color_speed,
-                                                  60u*750u*color_speed);
+        /* 1D phone/controller cadence: higher speed must shorten the
+         * scene, not create a multi-minute almost-static preview. Scenes
+         * remain independent of the short flicker fade (250..2500 ms). */
+        const uint32_t scene_scale=21u-(uint32_t)color_speed;
+        tv->scene_duration=tv_rand16_range(state,
+                         250u*scene_scale,750u*scene_scale);
         tv->scene_color_hue=tv_rand16_range(state,0u,768u);
         tv->scene_color_sat=tv_rand8_range(state,100u,130u+color_intensity);
         tv->scene_color_bri=tv_rand8_range(state,200u,240u);
@@ -4862,7 +4974,10 @@ static void pacifica_frame(const ot_wled_fx_config_t *cfg,ot_wled_fx_state_t *st
     uint16_t c1=st->aux0,c2=st->aux1,c3=(uint16_t)st->step,c4=(uint16_t)(st->step>>16);
     const uint32_t frame=(uint32_t)cfg->frame_time_ms;
     const uint32_t delta=(frame>>2)+((frame*(uint32_t)cfg->speed)>>7);
-    const uint32_t shifted=(uint32_t)((now>>2)+(((uint64_t)now*(uint32_t)cfg->speed)>>7));
+    /* Pinned WLED mode_pacifica(): strip.now is a 32-bit unsigned long
+     * on ESP32. The multiplication wraps before the right shift and the
+     * assignment to uint64_t; do not widen that intermediate expression. */
+    const uint32_t shifted=(now>>2)+((now*(uint32_t)cfg->speed)>>7);
     const uint32_t d1=(delta*pacifica_sin16(3u,179u,269u,shifted))/256u;
     const uint32_t d2=(delta*pacifica_sin16(4u,179u,269u,shifted))/256u;
     const uint32_t d21=(d1+d2)/2u;
@@ -5025,7 +5140,7 @@ static bool exploding_fireworks_frame(const ot_wled_fx_config_t *cfg,
         if(st->aux0==2u) {
             for(unsigned i=1u;i<sparks_count;i++) {
                 sparks[i].pos=flare->pos;sparks[i].pos_x=flare->pos_x;
-                sparks[i].vel=(float)(fx_prng(st)%20001u)/10000.0f-0.9f;
+                sparks[i].vel=(float)fx_rand_index(st,20001u)/10000.0f-0.9f;
                 if(count<32u)sparks[i].vel*=0.5f;
                 sparks[i].vel_x=0.0f;sparks[i].col=345u;
                 sparks[i].col_index=fx_rand8(st,256u);
@@ -5105,17 +5220,17 @@ static bool noise_pal_frame(const ot_wled_fx_config_t *cfg,
         st->step=now;
         const uint8_t base=fx_rand8(st,256u);
         const uint8_t min_bri=186u;
-        /* Pinned WLED FX.cpp constructs CHSV(hue,sat,value) in C++.
-         * Its GCC build evaluates arguments right-to-left: draw value
-         * before hue for each color, not the other way around.
-         * Same RNG state alone cannot prove palette parity. */
-        const uint8_t v0=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t h0=(uint8_t)(base+fx_rand8(st,64u));
-        const uint8_t v1=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t v2=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
-        const uint8_t h2=(uint8_t)(base+fx_rand8(st,92u));
+        /* Match the pinned GCC source expression's enclosing palette
+         * arguments right-to-left as well as each CHSV's value before hue.
+         * This changes only Noise Pal's effect-local draw order, not the
+         * shared palette builder, sampler, IDs or random-palette lifecycle. */
         const uint8_t v3=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
         const uint8_t h3=(uint8_t)(base+fx_rand8(st,92u));
+        const uint8_t v2=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t h2=(uint8_t)(base+fx_rand8(st,92u));
+        const uint8_t v1=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t v0=(uint8_t)(min_bri+fx_rand8(st,255u-min_bri));
+        const uint8_t h0=(uint8_t)(base+fx_rand8(st,64u));
         const uint8_t hsv[12]={
             h0,255u,v0, (uint8_t)(base+128u),255u,v1,
             h2,192u,v2, h3,255u,v3};
@@ -5343,7 +5458,7 @@ bool ot_wled_fx_render(const ot_wled_fx_config_t *cfg, ot_wled_fx_state_t *state
         return true;
     }
     if(cfg->effect_id==OT_WLED_SOLID_GLITTER) {
-        fx_solid_glitter(cfg,state,pixels,count);
+        fx_solid_glitter(cfg,state,time_ms,pixels,count);
         return true;
     }
     if (cfg->effect_id==OT_WLED_ANDROID) {
@@ -5598,7 +5713,12 @@ bool ot_wled_fx_render(const ot_wled_fx_config_t *cfg, ot_wled_fx_state_t *state
         cycle_time += (uint32_t)cfg->frame_time_ms*2u;
         uint32_t cycle_index=time_ms/cycle_time;
         uint32_t phase=time_ms%cycle_time;
-        on=(cycle_index!=state->step || phase<=on_time);
+        /* At speed=255 the WLED source cycle is exactly 2*FRAMETIME
+         * and the inclusive on-time plus catch-up forces all evenly
+         * sampled 30/60/120fps frames ON. Preserve older source math at
+         * every other speed; sample strict half-period at the extreme. */
+        on=cfg->speed==255u ? (phase<on_time) :
+            (cycle_index!=state->step || phase<=on_time);
         state->step=cycle_index;
     }
 
