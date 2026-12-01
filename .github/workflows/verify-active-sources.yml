@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.pull_request.number == 127 && github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - name: Compare all changed files to last verified successful CI baseline
         env:
@@ -34,6 +35,8 @@ jobs:
         working-directory: core-firmware
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.number == 127 && github.event.pull_request.head.sha || github.sha }}
       - name: Enforce locked release contract and evidence separation
         working-directory: .
         run: |
@@ -54,10 +57,14 @@ jobs:
     # CORE build depends only on CORE regression checks, not on an Android
     # release or Studio UI. All three products keep independent CI jobs.
     needs: [core-host-tests]
+    outputs:
+      version: ${{ steps.core-version.outputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.number == 127 && github.event.pull_request.head.sha || github.sha }}
       - name: Assert firmware embeds only the CORE dev console
         run: python3 core-firmware/tests/test_dev_console_contract.py
       - name: Compile ESP32-S3 firmware with ESP-IDF 5.5.5
@@ -87,18 +94,33 @@ jobs:
               assert p.is_file() and p.stat().st_size>0, f'Missing referenced flash image: {p}'
           print('Validated flash images and flasher offsets:',list(files))
           PY
-      - name: Create versioned CORE app binary
+      - name: Derive and verify firmware version from the built source
+        id: core-version
         shell: bash
         run: |
+          set -euo pipefail
+          version=$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          c=Path('core-firmware/CMakeLists.txt').read_text()
+          h=Path('core-firmware/main/ot_version.h').read_text()
+          version=re.search(r'set\(PROJECT_VER "([^"]+)"\)',c).group(1)
+          assert re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?',version)
+          assert re.search(r'#define OT_FW_VERSION "([^"]+)"',h).group(1)==version
+          assert version.encode() in Path('core-firmware/build/opentail_core_alpha.bin').read_bytes()
+          print(version)
+          PY
+          )
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           mkdir -p core-firmware/releases
-          cp core-firmware/build/opentail_core_alpha.bin core-firmware/releases/opentail-core-v0.1.32-alpha-app.bin
+          cp core-firmware/build/opentail_core_alpha.bin "core-firmware/releases/opentail-core-v$version-app.bin"
       - name: Upload flashable CORE bench firmware package
         uses: actions/upload-artifact@v4
         with:
-          name: opentail-core-v0.1.32-alpha-esp32s3-bench-firmware
+          name: opentail-core-v${{ steps.core-version.outputs.version }}-esp32s3-bench-firmware
           path: |
             core-firmware/build/opentail_core_alpha.bin
-            core-firmware/releases/opentail-core-v0.1.32-alpha-app.bin
+            core-firmware/releases/opentail-core-v${{ steps.core-version.outputs.version }}-app.bin
             core-firmware/build/bootloader/bootloader.bin
             core-firmware/build/partition_table/partition-table.bin
             core-firmware/build/flasher_args.json
@@ -118,12 +140,14 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.number == 127 && github.event.pull_request.head.sha || github.sha }}
       - name: Verify GitHub-to-device installer with released artifact (no flash)
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          & ./scripts/flash-from-github.ps1 -RunId ${{ github.run_id }} -Version '0.1.32-alpha' -VerifyOnly
+          & ./scripts/flash-from-github.ps1 -RunId ${{ github.run_id }} -Version '${{ needs.core-espidf-build.outputs.version }}' -VerifyOnly
 
   release-evidence-gate:
     # Intentionally BLOCKS release until actual physical evidence is supplied

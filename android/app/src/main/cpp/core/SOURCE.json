@@ -1,7 +1,7 @@
 {
   "source_commit": "601155a196a692792e60fd399505fdc676dc57d9",
   "files": {
-    "wled_fx_compat.c": "f8a1006689002e03ac7f5492a0ea420eaafb38106424732c450cbb1de4ed07cc",
+    "wled_fx_compat.c": "3d6fd28d82b43440b900a11fa269b6f4568ba3ab2b9911a793b6c75a98a6eb59",
     "wled_fx_compat.h": "cd1f8176be2ad867dceffabc3425e86404a884241b1517cf59c4a0835cc614f0",
     "effects_1d.c": "8be306b43e581fa1ce4264e432ea451ba9cb61ea1f5e9f116287f0a310b7d7fc",
     "effects_1d.h": "996421582fa06d14d1e5d5c90699d5497b700292bf834e91054daea0ac4b2fec",
@@ -20,7 +20,7 @@
     "ot_auto_effects.c",
     "ot_auto_effects.h"
   ],
-  "color_slot_source_commit": "eb0f3f9bfe05f7ba7b389279a3ee40c94594f343",
+  "color_slot_source_commit": "4bfa66ce3a21336a49b0e290db327f1e2f30b30d",
   "color_slot_files": [
     "wled_fx_compat.c",
     "wled_fx_compat.h"
@@ -40,7 +40,7 @@
     "effects_1d.c",
     "effects_1d.h"
   ],
-  "glitter_source_commit": "eb0f3f9bfe05f7ba7b389279a3ee40c94594f343",
+  "glitter_source_commit": "4bfa66ce3a21336a49b0e290db327f1e2f30b30d",
   "glitter_effect_ids": [
     87,
     103

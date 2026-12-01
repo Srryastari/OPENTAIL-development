@@ -49,7 +49,7 @@ jobs:
       - name: Checkout exact Effects #110 owner-approved Glitter and palette audit source
         uses: actions/checkout@v4
         with:
-          ref: eb0f3f9bfe05f7ba7b389279a3ee40c94594f343
+          ref: 4bfa66ce3a21336a49b0e290db327f1e2f30b30d
           path: pinned-effects110-glitter
       - name: Checkout exact Firmware #127 stable Panel/Zone identity helper source
         uses: actions/checkout@v4

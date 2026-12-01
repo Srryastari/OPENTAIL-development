@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <assert.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -109,7 +110,40 @@ static void test_live_palette_response(void){
   puts("PASS palette live RGB response: 16 source modes x 5 palette categories; 123 non-palette modes reject nondefault; Embers live response, six explicit default aliases");
 }
 
+/* Full slider Cartesian product for the 20 OpenTail-authored effects.
+ * No WLED reference is claimed for original effects. Compare deterministic
+ * independent states at a fixed profile and verify bounded admission. */
+static void test_native_slider_matrix(void) {
+    uint16_t ids[160]={0};
+    const size_t count=ot_effects_1d_supported_ids(ids,160u);
+    assert(count==140u && ot_wled_1d_count()==120u);
+    uint64_t pairs=0;
+    for(size_t i=120u;i<count;i++) {
+      for(unsigned speed=0u;speed<256u;speed++) {
+        for(unsigned intensity=0u;intensity<256u;intensity++) {
+          ot_effects_1d_state_t a={0},b={0};
+          ot_effects_1d_reset(&a,123u);ot_effects_1d_reset(&b,123u);
+          ot_wled_rgb_t left[31]={0},right[31]={0};
+          ot_wled_fx_config_t cfg={.effect_id=ids[i],.speed=(uint8_t)speed,
+              .intensity=(uint8_t)intensity,.brightness=255u,
+              .frame_time_ms=23u,.foreground={123u,56u,9u},
+              .background={3u,88u,174u}};
+          for(unsigned f=0;f<6u;f++){
+            assert(ot_effects_1d_render(&cfg,&a,f*23u,left,31u));
+            assert(ot_effects_1d_render(&cfg,&b,f*23u,right,31u));
+            assert(memcmp(left,right,sizeof(left))==0);
+          }
+          ot_effects_1d_reset(&a,1u);ot_effects_1d_reset(&b,1u);
+          pairs++;
+        }
+      }
+    }
+    assert(pairs==20ull*256ull*256ull);
+    printf("PASS native full slider matrix: %llu effect/speed/intensity triples, deterministic admission, 31px/default palette/23ms.\n",(unsigned long long)pairs);
+}
+
 int main(void){
+  if(getenv("OT_NATIVE_CARTESIAN")){test_native_slider_matrix();return 0;}
   test_live_palette_response();
   uint16_t ids[160]={0};
   size_t total=ot_effects_1d_supported_ids(ids,160);

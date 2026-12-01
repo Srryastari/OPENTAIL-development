@@ -1049,7 +1049,7 @@ assert(nativeManifest.source_commit==='601155a196a692792e60fd399505fdc676dc57d9'
        nativeManifest.core_identity_files.includes('effects_1d.c') &&
        nativeManifest.core_identity_files.includes('effects_1d.h') &&
        nativeManifest.seamless_loop_source_commit===nativeManifest.source_commit &&
-       nativeManifest.color_slot_source_commit==='eb0f3f9bfe05f7ba7b389279a3ee40c94594f343' &&
+       nativeManifest.color_slot_source_commit==='4bfa66ce3a21336a49b0e290db327f1e2f30b30d' &&
        nativeManifest.glitter_source_commit===nativeManifest.color_slot_source_commit &&
        nativeManifest.glitter_effect_ids.join(',')==='87,103' &&
        nativeManifest.integrated_firmware96_head==='df27209b9876630b2b10f3a189f36817a2764009' &&
