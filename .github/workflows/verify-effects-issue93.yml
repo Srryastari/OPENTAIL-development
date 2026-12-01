@@ -25,6 +25,32 @@ jobs:
       - name: 140-effect profiles, third-slot golden tests, full source and safety regressions
         run: cd core-firmware && bash tests/run-host-tests.sh
 
+  exhaustive-wled-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile the independent pinned-upstream host oracle
+        working-directory: core-firmware
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+      - name: Compare every speed and intensity pair, ten WLED effects per shard
+        env:
+          OT_WLED_CARTESIAN_SHARD: ${{ matrix.shard }}
+        run: /tmp/ot-wled-source-parity
+
   esp-idf-555-s3:
     needs: core-host-color-and-all-140
     runs-on: ubuntu-latest
