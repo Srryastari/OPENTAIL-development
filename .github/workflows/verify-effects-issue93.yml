@@ -25,6 +25,118 @@ jobs:
       - name: 140-effect profiles, third-slot golden tests, full source and safety regressions
         run: cd core-firmware && bash tests/run-host-tests.sh
 
+  pinned-upstream-entry-provenance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact OpenTail commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - uses: actions/checkout@v4
+        with:
+          repository: wled/WLED
+          ref: 20e7a717664295eefc6ad77972cee1888d2da072
+          path: pinned-wled-upstream
+          persist-credentials: false
+      - name: Verify all 120 effect entry functions against upstream source bytes
+        run: python3 core-firmware/tests/verify_pinned_wled_entry_sources.py pinned-wled-upstream
+
+  exact-pacifica-clock-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile and run verbatim Pacifica source clock audit
+        working-directory: core-firmware
+        env:
+          OT_WLED_PACIFICA_CLOCK_AUDIT: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+          /tmp/ot-wled-source-parity
+
+  exhaustive-native-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Exhaust all speed and intensity pairs for twenty native effects
+        working-directory: core-firmware
+        env:
+          OT_NATIVE_CARTESIAN: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain main/effects_1d.c main/ot_auto_effects.c main/palette_1d.c main/wled_fx_compat.c main/particle_system_1d.c main/wled_1d.c tests/test_effects_1d.c -o /tmp/ot-effects-unified-tests -lm
+          /tmp/ot-effects-unified-tests
+
+  strict-source-rng-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile and compare all slider pairs with actual upstream bounded RNG
+        working-directory: core-firmware
+        env:
+          OT_WLED_CARTESIAN_SHARD: ${{ matrix.shard }}
+          OT_WLED_STRICT_RNG: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+          /tmp/ot-wled-source-parity
+
+  exhaustive-wled-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile the independent pinned-upstream host oracle
+        working-directory: core-firmware
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+      - name: Compare every speed and intensity pair, ten WLED effects per shard
+        env:
+          OT_WLED_CARTESIAN_SHARD: ${{ matrix.shard }}
+        run: /tmp/ot-wled-source-parity
+
   esp-idf-555-s3:
     needs: core-host-color-and-all-140
     runs-on: ubuntu-latest
