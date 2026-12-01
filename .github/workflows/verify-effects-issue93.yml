@@ -85,6 +85,32 @@ jobs:
           cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain main/effects_1d.c main/ot_auto_effects.c main/palette_1d.c main/wled_fx_compat.c main/particle_system_1d.c main/wled_1d.c tests/test_effects_1d.c -o /tmp/ot-effects-unified-tests -lm
           /tmp/ot-effects-unified-tests
 
+  strict-source-rng-slider-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Pin exact commit
+        env:
+          PIN: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$PIN"
+      - name: Compile and compare all slider pairs with actual upstream bounded RNG
+        working-directory: core-firmware
+        env:
+          OT_WLED_CARTESIAN_SHARD: ${{ matrix.shard }}
+          OT_WLED_STRICT_RNG: '1'
+        run: |
+          cc -O2 -std=c11 -Wall -Wextra -Werror -pedantic -Imain -c main/wled_fx_compat.c -o /tmp/ot-wled-fx-parity.o
+          c++ -O2 -std=c++17 -Wall -Wextra -Werror -Wno-parentheses -Imain tests/test_wled_source_parity.cpp /tmp/ot-wled-fx-parity.o -o /tmp/ot-wled-source-parity -lm
+          /tmp/ot-wled-source-parity
+
   exhaustive-wled-slider-matrix:
     runs-on: ubuntu-latest
     timeout-minutes: 35
