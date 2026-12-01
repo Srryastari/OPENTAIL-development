@@ -39,7 +39,14 @@ def main():
     assert git(root, "rev-parse", f"HEAD:{fastled_path}") == FASTLED_BLOB
     upstream = (root / "wled00/FX.cpp").read_text()
     fastled = (root / fastled_path).read_text()
+    rng_path = "wled00/fcn_declare.h"
+    assert git(root, "rev-parse", f"HEAD:{rng_path}") == "4566ef33e83d3ba23662fbb84f53aa77bf8a176a"
+    rng_header = (root / rng_path).read_text()
     oracle = pathlib.Path(__file__).with_name("test_wled_source_parity.cpp").read_text()
+    start = rng_header.index("inline uint16_t hw_random16()")
+    end = rng_header.index("// memory allocation wrappers", start)
+    assert rng_header[start:end].strip() in oracle, "Pinned RNG helpers are not literal source"
+
     table = oracle.split("static const RefCase refs[]={", 1)[1].split("};", 1)[0]
     refs = re.findall(r'\{(\d+),(\w+),"([^"]+)"\}', table)
     assert len(refs) == 120 and len({int(i) for i, _, _ in refs}) == 120
