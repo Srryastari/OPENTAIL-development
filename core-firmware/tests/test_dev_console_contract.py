@@ -189,7 +189,29 @@ assert check.returncode==0, f"Developer script syntax error: {check.stderr}"
 # reviewed web Studio and Android source parity remains independently checked.
 workflow=(root.parent/".github/workflows/verify-active-sources.yml").read_text()
 assert "python3 core-firmware/tools/sync_studio_asset.py" not in workflow
-assert re.search(r"opentail-core-v0\.1\.\d+-alpha-app\.bin",workflow), "CORE artifact must have independent firmware version"
+# Dynamic artifact versions must come from the firmware source, agree with
+# the public CORE version, and flow through build, upload and installer.
+cmake=(root/"CMakeLists.txt").read_text()
+header=(root/"main/ot_version.h").read_text()
+project_version=re.search(r'set\(PROJECT_VER "([^"]+)"\)',cmake)
+firmware_version=re.search(r'#define OT_FW_VERSION "([^"]+)"',header)
+assert project_version and firmware_version, "Missing CORE version identity"
+assert project_version.group(1)==firmware_version.group(1), "CORE version sources disagree"
+assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", project_version.group(1))
+for required in (
+    "id: core-version",
+    "core-firmware/CMakeLists.txt",
+    "core-firmware/main/ot_version.h",
+    "assert version.encode() in Path('core-firmware/build/opentail_core_alpha.bin').read_bytes()",
+    'echo "version=$version" >> "$GITHUB_OUTPUT"',
+    'opentail-core-v$version-app.bin',
+    'opentail-core-v${{ steps.core-version.outputs.version }}-app.bin',
+    'name: opentail-core-v${{ steps.core-version.outputs.version }}-esp32s3-bench-firmware',
+    'version: ${{ steps.core-version.outputs.version }}',
+    "-Version '${{ needs.core-espidf-build.outputs.version }}' -VerifyOnly",
+):
+    assert required in workflow, f"Missing dynamic CORE artifact contract: {required}"
+assert not re.search(r"opentail-core-v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?-app\.bin",workflow), "Hardcoded CORE artifact version"
 assert "studio-v0.19.118-app.bin" not in workflow
 assert 'node --test web-studio/tests/*.test.cjs' in workflow
 
