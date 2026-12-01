@@ -45,7 +45,7 @@ static void test_glitter_visibility(void) {
             }
             for(unsigned brightness=0;brightness<=255u;brightness++){
                 cfg.brightness=(uint8_t)brightness;
-                assert(ot_wled_fx_render(&cfg,&state,79u,frame,len));
+                assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
                 for(size_t i=0;i<len;i++){
                     const uint8_t b=(uint8_t)brightness;
                     assert(eq(frame[i],eq(prior[i],(ot_wled_rgb_t){255,255,255})?
@@ -53,16 +53,16 @@ static void test_glitter_visibility(void) {
                 }
             }
             cfg.brightness=255u;
-            assert(ot_wled_fx_render(&cfg,&state,79u,frame,len));
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
             assert(memcmp(frame,prior,len*sizeof(*frame))==0);
             /* Independent authored color, including explicit black. */
             cfg.tertiary=(ot_wled_rgb_t){0u,255u,0u};
-            assert(ot_wled_fx_render(&cfg,&state,40u,frame,len));
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
             for(size_t i=0;i<len;i++)assert(eq(frame[i],
                 eq(prior[i],(ot_wled_rgb_t){255,255,255})?
                 cfg.tertiary:base[i]));
             cfg.tertiary=(ot_wled_rgb_t){0u,0u,0u};
-            assert(ot_wled_fx_render(&cfg,&state,40u,frame,len));
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
             for(size_t i=0;i<len;i++)assert(eq(frame[i],
                 eq(prior[i],(ot_wled_rgb_t){255,255,255})?
                 cfg.tertiary:base[i]));
@@ -70,25 +70,61 @@ static void test_glitter_visibility(void) {
             if(!mode){
                 cfg.palette_id=3u;cfg.foreground=(ot_wled_rgb_t){0,0,255};
                 cfg.background=cfg.foreground;
-                assert(ot_wled_fx_render(&cfg,&state,40u,frame,len));
+                assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
                 for(size_t i=0;i<len;i++)assert(eq(frame[i],
                     eq(prior[i],(ot_wled_rgb_t){255,255,255})?
                     cfg.tertiary:cfg.foreground));
                 cfg.palette_id=2u;cfg.foreground=(ot_wled_rgb_t){255,0,0};
             }
-            /* Epoch selection is independent of calls and frame cadence. */
+            /* A flash is anchored to its actual first rendered frame.
+             * Hold through 14ms; at 15ms advance exactly once. */
             cfg.foreground=(ot_wled_rgb_t){255,0,0};
+            assert(state.step==0u && state.aux0==1u);
             ot_wled_fx_state_t other={0};
             ot_wled_fx_reset(&other);
             cfg.frame_time_ms=8u;
-            assert(ot_wled_fx_render(&cfg,&state,80u,frame,len));
+            assert(ot_wled_fx_render(&cfg,&state,15u,frame,len));
+            assert(state.step==15u);
             cfg.frame_time_ms=42u;
-            assert(ot_wled_fx_render(&cfg,&other,80u,base,len));
+            assert(ot_wled_fx_render(&cfg,&other,15u,base,len));
+            assert(other.step==15u);
             assert(memcmp(frame,base,len*sizeof(*frame))==0);
+            /* Irregular and slower-than-15ms intervals must emit a visible
+             * current set, never create expired intermediate flashes.
+             * Also verify no premature replacement at a 15ms boundary
+             * relative to an off-grid actual frame timestamp. */
+            const uint32_t ticks[]={16u,23u,29u,30u,47u,89u,90u,103u,104u,
+                                    137u,237u,251u,252u,1252u};
+            uint32_t anchor=15u,last=15u;
+            memcpy(prior,frame,len*sizeof(*frame));
+            for(size_t f=0;f<sizeof(ticks)/sizeof(ticks[0]);f++){
+                const uint32_t now=ticks[f];
+                cfg.frame_time_ms=(uint16_t)(now-last);
+                const bool expired=(uint32_t)(now-anchor)>=15u;
+                if(expired)anchor=now;
+                assert(ot_wled_fx_render(&cfg,&state,now,frame,len));
+                assert(state.step==anchor);
+                size_t active=0;
+                for(size_t i=0;i<len;i++)
+                    if(eq(frame[i],(ot_wled_rgb_t){255,255,255}))active++;
+                assert(active==cap);
+                if(!expired)assert(memcmp(frame,prior,len*sizeof(*frame))==0);
+                memcpy(prior,frame,len*sizeof(*frame));
+                last=now;
+            }
+            /* Timestamp wrap: 14ms retained, exactly 15ms advances. */
+            ot_wled_fx_reset(&other);
+            assert(ot_wled_fx_render(&cfg,&other,UINT32_MAX-7u,frame,len));
+            assert(other.step==UINT32_MAX-7u);
+            assert(ot_wled_fx_render(&cfg,&other,6u,base,len));
+            assert(other.step==UINT32_MAX-7u);
+            assert(memcmp(frame,base,len*sizeof(*frame))==0);
+            assert(ot_wled_fx_render(&cfg,&other,7u,base,len));
+            assert(other.step==7u);
             ot_wled_fx_reset(&other);ot_wled_fx_reset(&state);
         }
     }
-    puts("PASS owner Glitter/Solid Glitter 87/103: all 256 slider values, 1..8192 LEDs, held 80ms mask, full RGB, explicit black, palette and cadence continuity");
+    puts("PASS owner Glitter/Solid Glitter 87/103: all 256 slider values, 1..8192 LEDs, render-anchored 15ms mask, slow/irregular cadence and wrap, full RGB, explicit black, palette and cadence continuity");
 }
 
 int main(void) {
