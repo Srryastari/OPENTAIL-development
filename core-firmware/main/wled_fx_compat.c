@@ -1844,21 +1844,32 @@ static void fx_traffic_light(const ot_wled_fx_config_t *cfg,
 }
 /* OpenTail owner-approved visual policy for IDs 87/103 ONLY.
  * Unlike upstream's single per-frame random flash, hold a deterministic
- * zone-local set for 80 ms, with a maximum of ceil(length/8) sparkles.
- * A fractional count is stochastically rounded per epoch, monotonically
+ * zone-local set for 15 ms, with a maximum of ceil(length/8) sparkles.
+ * Start a new flash ONLY on an actual render call after the hold expires.
+ * Do not generate unobservable catch-up flashes between slow frames.
+ * Each generated set is drawn immediately and retained for >=15 ms in
+ * render time (at least one frame, longer when frame cadence requires it).
+ * A fractional count is stochastically rounded per flash, monotonically
  * with intensity; 0 is off, 255 reaches the exact bounded maximum.
- * Brightness/color/palette edits do not change the epoch or positions.
- * No extra allocation, state ABI, frame-rate coupling or global scaling. */
+ * Brightness/color/palette edits do not reset the clock or positions.
+ * Reuse these two modes' otherwise unused step/aux0; no new allocation,
+ * state ABI, global frame timing or global brightness changes. */
 static uint32_t glitter_hash(uint32_t x) {
     x^=x>>16;x*=0x7feb352du;x^=x>>15;x*=0x846ca68bu;x^=x>>16;
     return x;
 }
 static void glitter_flash(const ot_wled_fx_config_t *cfg,
-                          const ot_wled_fx_state_t *state,uint32_t now,
+                          ot_wled_fx_state_t *state,uint32_t now,
                           ot_wled_rgb_t *pixels,size_t count) {
     if(!count||!cfg->intensity)return;
+    /* Unsigned elapsed arithmetic also handles the millisecond wrap.
+     * A late frame starts exactly one new set, not a burst of missed sets. */
+    if(!state->aux0 || (uint32_t)(now-state->step)>=15u) {
+        state->step=now;
+        state->aux0=1u;
+    }
     const uint32_t rng=state->rng_state?state->rng_state:0x73A11C5Du;
-    const uint32_t seed=glitter_hash(rng^(now/80u)^0x87a103u);
+    const uint32_t seed=glitter_hash(rng^state->step^0x87a103u);
     const size_t cap=(count+7u)/8u;
     const uint32_t wanted=(uint32_t)cap*cfg->intensity;
     size_t active=wanted/255u;
