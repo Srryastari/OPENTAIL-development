@@ -46,6 +46,25 @@ public class PanelV4DraftCodecTest {
         }
     }
 
+    @Test public void explicitZeroClearsPhysicalGeometryWithoutMutatingTheDraft() throws Exception {
+        byte[] factory=PanelV4LayoutProtocol.expectedFactoryMap(1);
+        PanelPreviewProtocol.LaneSnapshot confirmed=snapshot(factory,7);
+        JSONObject draft=PanelV4DraftCodec.fromSnapshot(confirmed)
+            .put("name","Right custom").put("pixels",137).put("v4_advanced",true)
+            .put("panel_id",0x8002).put("panel_name","Right panel");
+        draft.getJSONArray("zones").put(new JSONObject().put("pixels",137));
+        JSONObject cleared=PanelV4DraftCodec.zeroDraft(draft);
+        assertEquals(137,draft.getInt("pixels"));
+        assertEquals(1,draft.getJSONArray("zones").length());
+        assertEquals("Right custom",cleared.getString("name"));
+        assertFalse(cleared.has("panel_id"));
+        byte[] wire=PanelV4DraftCodec.encode(1,cleared,confirmed);
+        assertEquals(1,wire[1]);
+        assertEquals(0,u16(wire,2));
+        assertEquals(0,wire[37]);
+        assertEquals(0,wire[38]);
+    }
+
     @Test public void factoryZeroMapNeedsNoSyntheticPlaceholder() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] before=PanelV4LayoutProtocol.expectedFactoryMap(lane);

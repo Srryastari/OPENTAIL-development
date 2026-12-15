@@ -760,7 +760,7 @@ class ComposeMainActivity : ComponentActivity() {
         val geometryEpoch = panelGeometryEpoch.intValue
         LaunchedEffect(geometryEpoch) {
             if(geometryEpoch>0) {
-                var lastHeartbeat=0L
+                val heartbeats=GeometryTransactionManager.PanelHeartbeatSchedule()
                 while(isActive) {
                     if(!anyLanePreviewActive()&&panelSaveQueuedLane<0)break
                     pumpEveryLaneGeometry()
@@ -770,13 +770,11 @@ class ComposeMainActivity : ComponentActivity() {
                         pumpPanelQueuedSave()
                         activateLaneState(editingLane)
                     }
-                    val now=System.currentTimeMillis()
-                    if(now-lastHeartbeat>=1500L) {
-                        for(lane in 0..1) {
-                            if(ble.panelGeometryManager(lane)?.state()==GeometryTransactionManager.State.ACTIVE)
-                                ble.heartbeatPanelPreview(lane)
-                        }
-                        lastHeartbeat=now
+                    val now=SystemClock.elapsedRealtime()
+                    heartbeats.pump(now) { lane ->
+                        val manager=ble.panelGeometryManager(lane)
+                        manager?.state()==GeometryTransactionManager.State.ACTIVE &&
+                            ble.heartbeatPanelPreview(lane)
                     }
                     delay(100)
                 }
@@ -2382,9 +2380,14 @@ class ComposeMainActivity : ComponentActivity() {
                     ?: GeometryTransactionManager.MappedLane(1,0,emptyList(),emptyList())))
             val mapping=withCurrentEditorDraft(savedMapping,lane)
             val mtu=ble.panelUpdateMtu()
+            val desired=mapping.lane(lane)
+            val saved=savedMapping.lane(lane)
+            val update=if(ble.supportsPanelResizeUpdate())
+                desired.resizeBatches(saved,saved.activePixels,mtu)
+            else desired.descriptorBatches(baseline,mtu)
             val batches=arrayOf(
-                if(lane==0) mapping.lane(0).descriptorBatches(baseline,mtu) else emptyList(),
-                if(lane==1) mapping.lane(1).descriptorBatches(baseline,mtu) else emptyList()
+                if(lane==0) update else emptyList(),
+                if(lane==1) update else emptyList()
             )
             panelGeometryMapping=mapping
             panelGeometryActiveLane=lane
@@ -2441,9 +2444,20 @@ class ComposeMainActivity : ComponentActivity() {
         val target=withCurrentEditorDraft(targetDraft.withRolesFrom(base),panelGeometryActiveLane)
         try {
             val mtu=ble.panelUpdateMtu()
+            val lane=panelGeometryActiveLane
+            val desired=target.lane(lane)
+            val before=base.lane(lane)
+            val update=if(ble.supportsPanelResizeUpdate())
+                desired.resizeBatches(before,before.activePixels,mtu)
+            else {
+                require(desired.activePixels==before.activePixels) {
+                    "Update controller firmware to resize an active output"
+                }
+                desired.descriptorBatches(before,mtu)
+            }
             val batches=arrayOf(
-                if(panelGeometryActiveLane==0) target.lane(0).descriptorBatches(base.lane(0),mtu) else emptyList(),
-                if(panelGeometryActiveLane==1) target.lane(1).descriptorBatches(base.lane(1),mtu) else emptyList()
+                if(lane==0) update else emptyList(),
+                if(lane==1) update else emptyList()
             )
             if(batches.all { it.isEmpty() }) {
                 panelGeometryAppliedMapping=target
@@ -3703,11 +3717,13 @@ class ComposeMainActivity : ComponentActivity() {
                         draftText=before
                         outputDrafts[index]=before
                         outputMessage.value="Local design zone could not be saved; draft retained"
-                    } else {
-                        layoutLiveEditPending.value=true
-                        refresh() // coalesced volatile controller preview
+                        return
                     }
                 }
+                // Live controller geometry also exists without a matching local
+                // project zone (for example after reinstall and readback).
+                layoutLiveEditPending.value=true
+                refresh() // coalesced volatile controller preview
             }
         }
         fun adjustOutput(newTotal: Int) {
@@ -3716,6 +3732,14 @@ class ComposeMainActivity : ComponentActivity() {
                 return
             }
             val existing=runCatching { JSONObject(draftText) }.getOrNull() ?: return
+            if(newTotal==0) {
+                if(existing.optInt("pixels",0)!=0) {
+                    if(ble.supportsPanelResizeUpdate())
+                        applyPhysicalRanges(PanelV4DraftCodec.zeroDraft(existing))
+                    else outputMessage.value="Update controller firmware to set a configured output to zero live"
+                }
+                return
+            }
             if(existing.optBoolean("v4_advanced",false)) {
                 val next=JSONObject(existing.toString()).put("pixels",newTotal)
                 applyPhysicalRanges(next) // capacity is NOT the sum of discontiguous ranges

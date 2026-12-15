@@ -29,7 +29,8 @@ final class PanelPreviewProtocol {
                      STATE_EXPIRED = 5, STATE_ERROR = 6;
     static final int FLAG_WARNING = 1, FLAG_HARD_FAULT = 2, FLAG_HAS_SEQUENCE = 4;
     static final int CAP_LIVE_PREVIEW = 1 << 1, CAP_SEQUENCED_PREVIEW = 1 << 2,
-                     CAP_STATUS_V2 = 1 << 3, CAP_LIVE_CAPACITY = 1 << 4;
+                     CAP_STATUS_V2 = 1 << 3, CAP_LIVE_CAPACITY = 1 << 4,
+                     CAP_RESIZE_UPDATE = 1 << 6;
 
     private PanelPreviewProtocol() {}
 
@@ -52,6 +53,7 @@ final class PanelPreviewProtocol {
             return c;
         }
         boolean supportsLiveCapacity() { return (flags&CAP_LIVE_CAPACITY)!=0; }
+        boolean supportsResizeUpdate() { return (flags&CAP_RESIZE_UPDATE)!=0; }
         boolean supportsPreviewV2() {
             int required=CAP_LIVE_PREVIEW|CAP_SEQUENCED_PREVIEW|CAP_STATUS_V2;
             return (flags&required)==required;
@@ -319,11 +321,17 @@ final class PanelPreviewProtocol {
                 throw new IllegalArgumentException("Panel UPDATE descriptor value out of range");
             if((roleFlags&0xc0)!=0)throw new IllegalArgumentException("Reserved role/action bits must be zero");
             int action=(roleFlags&0x30)>>>4;
-            if((panelId&0xff)==0||(action==3?zoneId!=0:(zoneId&0xff)==0))
+            boolean resize=panelId==0&&zoneId==0&&rangeSlot==0&&start==0&&roleFlags==0;
+            if(!resize&&((panelId&0xff)==0||(action==3?zoneId!=0:(zoneId&0xff)==0)))
                 throw new IllegalArgumentException("Panel UPDATE identity has a reserved zero low-byte alias");
             this.panelId=panelId;this.zoneId=zoneId;this.rangeSlot=rangeSlot;
             this.start=start;this.count=count;this.roleFlags=roleFlags;
         }
+        static UpdateDescriptor resize(int count) {
+            if(count<0||count>2000)throw new IllegalArgumentException("Invalid output capacity");
+            return new UpdateDescriptor(0,0,0,0,count,0);
+        }
+        boolean isResize() { return panelId==0&&zoneId==0&&rangeSlot==0&&start==0&&roleFlags==0; }
         byte[] encode() {
             return new byte[]{(byte)(panelId&0xff),(byte)(zoneId&0xff),(byte)rangeSlot,
                 (byte)start,(byte)(start>>>8),(byte)count,(byte)(count>>>8),(byte)roleFlags};
@@ -332,7 +340,7 @@ final class PanelPreviewProtocol {
 
     static byte[] begin(int lane,int baseRevision,int capacity,int schemaVersion) {
         checkLane(lane);
-        if(baseRevision<1||baseRevision>65534||capacity<1||capacity>65535||
+        if(baseRevision<1||baseRevision>65534||capacity<0||capacity>65535||
            schemaVersion<1||schemaVersion>255)throw new IllegalArgumentException("Invalid Panel BEGIN values");
         return new byte[]{(byte)0xfe,(byte)OP_BEGIN,(byte)lane,
             (byte)baseRevision,(byte)(baseRevision>>>8),(byte)capacity,

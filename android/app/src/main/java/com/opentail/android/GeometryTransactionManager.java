@@ -17,6 +17,25 @@ import org.json.JSONObject;
  * The confirmed image is never replaced by a preview or unverified commit.
  */
 final class GeometryTransactionManager {
+
+    /** Each lane retains its deadline when the shared ATT control slot is busy. */
+    static final class PanelHeartbeatSchedule {
+        private static final long INTERVAL_MS=1500L;
+        private final long[] nextDue=new long[2];
+        private int first;
+
+        void pump(long now,java.util.function.IntPredicate tryQueue) {
+            for(int i=0;i<2;i++) {
+                int lane=(first+i)%2;
+                if(now>=nextDue[lane] && tryQueue.test(lane)) {
+                    nextDue[lane]=now+INTERVAL_MS;
+                    first=1-lane;
+                    return; // The ATT control slot can only hold one heartbeat.
+                }
+            }
+        }
+    }
+
     enum State { READY, BEGINNING, ACTIVE, UPDATE_PENDING, COMMIT_REQUESTED,
                  COMMITTING, RECONCILING, ERROR }
 
@@ -307,6 +326,21 @@ final class GeometryTransactionManager {
             }
             return buildBatches(old,deletes,mtu);
         }
+        /** Sequence capacity changes around the range edits. Every ACK-bound
+         * intermediate map remains valid, including shrink-to-zero at MTU 23. */
+        List<PanelPreviewProtocol.UpdateDescriptor[]> resizeBatches(
+                MappedLane previous,int actualCapacity,int mtu) {
+            List<PanelPreviewProtocol.UpdateDescriptor[]> geometry=descriptorBatches(previous,mtu);
+            if(activePixels==actualCapacity)return geometry;
+            List<PanelPreviewProtocol.UpdateDescriptor[]> result=new ArrayList<>();
+            PanelPreviewProtocol.UpdateDescriptor[] resize={
+                PanelPreviewProtocol.UpdateDescriptor.resize(activePixels)};
+            if(activePixels>actualCapacity)result.add(resize);
+            result.addAll(geometry);
+            if(activePixels<actualCapacity)result.add(resize);
+            return Collections.unmodifiableList(result);
+        }
+
         /** Live draft diff: only explicitly removed/moved local IDs are deleted. */
         List<PanelPreviewProtocol.UpdateDescriptor[]> descriptorBatches(MappedLane previous,int mtu) {
             if(previous==null||previous.lane!=lane)
@@ -1008,6 +1042,7 @@ final class GeometryTransactionManager {
     private Snapshot lastConfirmed;
     private State state=State.READY;
     private long sessionId,nextSequence=1,pendingSequence;
+    private int pendingResizeCapacity=-1;
     private byte[] candidate,pendingPacket;
     private long candidateCrc32;
     private int targetRevision=-1;
@@ -1065,6 +1100,12 @@ final class GeometryTransactionManager {
                 if((encodedPacket[at]&0x0f)==PanelPreviewProtocol.ROLE_UNASSIGNED_WIRE)
                     throw new IllegalStateException("CORE does not yet accept the UNASSIGNED Panel UPDATE role sentinel");
         }
+        pendingResizeCapacity=-1;
+        for(int at=11;at<encodedPacket.length;at+=8) {
+            if(encodedPacket[at]==0&&encodedPacket[at+1]==0&&encodedPacket[at+2]==0&&
+               encodedPacket[at+3]==0&&encodedPacket[at+4]==0&&encodedPacket[at+7]==0)
+                pendingResizeCapacity=PanelPreviewProtocol.u16(encodedPacket,at+5);
+        }
         candidate=Arrays.copyOf(candidateWire,candidateWire.length);
         pendingSequence=nextSequence;
         pendingPacket=Arrays.copyOf(encodedPacket,encodedPacket.length);
@@ -1094,8 +1135,12 @@ final class GeometryTransactionManager {
             }
             return false;
         }
+        if(pendingResizeCapacity>=0&&status.pixelCapacity!=pendingResizeCapacity) {
+            requireReconciliation("CORE resize acknowledgment did not report the requested capacity");
+            return false;
+        }
         candidateCrc32=status.candidateCrc32;
-        pendingPacket=null;pendingSequence=0;
+        pendingPacket=null;pendingSequence=0;pendingResizeCapacity=-1;
         nextSequence=next(nextSequence);
         state=State.ACTIVE;return true;
     }

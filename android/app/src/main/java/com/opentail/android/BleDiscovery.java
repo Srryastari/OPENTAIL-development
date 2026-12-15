@@ -787,7 +787,14 @@ final class BleDiscovery {
         panelSnapshotFresh[lane]=false;panelStatusFresh[lane]=false;
         panelSnapshotQueuedLane=lane;pumpQueue();return true;
     }
-    /** Begin only from two fresh, stable, authoritative lane maps/statuses. */
+    boolean supportsPanelResizeUpdate() {
+        return panelCapabilities!=null&&panelCapabilities.supportsResizeUpdate();
+    }
+    static int panelBeginCapacity(int saved,int desired,boolean resizeUpdate) {
+        return resizeUpdate?saved:desired;
+    }
+
+    /** Begin from the selected lane's fresh, stable, authoritative records. */
     boolean beginPanelPreview(int lane,GeometryTransactionManager.LayoutMapping mapping) {
         if(lane<0||lane>1||!panelGeometryReady(lane)||panelPreviewControl==null||
            mapping==null||panelControlQueued||panelControlWritePending||panelUpdateQueued||
@@ -816,7 +823,8 @@ final class BleDiscovery {
         // activeRevision is decoded as uint32 for shared status telemetry;
         // BEGIN carries the authoritative uint16 active revision.
         try {packet=PanelPreviewProtocol.begin(lane,(int)status.activeRevision,
-            desiredCapacity,panelCapabilities.schemaVersion);}
+            panelBeginCapacity(PanelPreviewProtocol.MapIdentity.parse(snapshots[lane]).activePixels,
+                desiredCapacity,supportsPanelResizeUpdate()),panelCapabilities.schemaVersion);}
         catch(IllegalArgumentException ex) {
             manager.markSynchronizationUncertain("Panel BEGIN values changed after preflight");
             panelStatusExpectedLane=lane;panelReadQueued=2;pumpQueue();return false;
@@ -838,6 +846,9 @@ final class BleDiscovery {
            manager.state()!=GeometryTransactionManager.State.ACTIVE||
            status.state!=PanelPreviewProtocol.STATE_ACTIVE||
            status.sessionId!=manager.sessionId())return false;
+        if(!supportsPanelResizeUpdate())
+            for(PanelPreviewProtocol.UpdateDescriptor descriptor:descriptors)
+                if(descriptor.isResize())return false;
         GeometryTransactionManager.Update update;
         try {update=manager.queueUpdate(candidateWire,descriptors,negotiatedMtu);}
         catch(IllegalArgumentException|IllegalStateException ex) {

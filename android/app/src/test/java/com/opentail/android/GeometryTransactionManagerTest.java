@@ -258,6 +258,69 @@ public class GeometryTransactionManagerTest {
         }
     }
 
+    @Test public void matchingResizeSequenceCannotConfirmTheWrongCapacity() {
+        for(int reported : new int[]{137,80}) {
+            byte[] wire=PanelV4LayoutProtocol.expectedFactoryMap(0);
+            GeometryTransactionManager manager=new GeometryTransactionManager(
+                new GeometryTransactionManager.Snapshot(0,7,wire));
+            assertTrue(manager.requestBegin());
+            assertTrue(manager.acceptBegin(laneStatus(0,1,11,7,137,7,7,7)));
+            assertNotNull(manager.queueUpdate(wire,new PanelPreviewProtocol.UpdateDescriptor[]{
+                PanelPreviewProtocol.UpdateDescriptor.resize(80)},23));
+            byte[] ack=new byte[61];
+            ack[0]=2;ack[1]=1;ack[3]=3;
+            put32(ack,4,11);put16(ack,8,7);put16(ack,10,reported);
+            put32(ack,14,1);put16(ack,22,7);put16(ack,24,7);put16(ack,26,7);
+            ack[29]=1;ack[60]=PanelPreviewProtocol.FLAG_HAS_SEQUENCE;
+            assertEquals(reported==80,manager.acknowledgeUpdate(PanelPreviewProtocol.Status.parse(ack)));
+            assertEquals(reported==137,manager.syncUncertain());
+        }
+    }
+
+    @Test public void resizeBatchesKeepGeometryValidAtMinimumMtuAndDoNotTouchOtherLane() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            byte[] factory=PanelV4LayoutProtocol.expectedFactoryMap(lane);
+            PanelPreviewProtocol.LaneSnapshot base=fullSnapshot(factory,7);
+            JSONObject draft=PanelV4DraftCodec.fromSnapshot(base).put("pixels",137);
+            draft.getJSONArray("zones").put(new JSONObject()
+                .put("name","Section").put("pixels",137).put("role","unassigned"));
+            GeometryTransactionManager.MappedLane zero=
+                GeometryTransactionManager.fromV4SaveCandidate(lane,factory);
+            GeometryTransactionManager.MappedLane full=
+                GeometryTransactionManager.fromV4SaveCandidate(lane,
+                    PanelV4DraftCodec.encode(lane,draft,base));
+            List<PanelPreviewProtocol.UpdateDescriptor[]> grow=full.resizeBatches(zero,0,23);
+            assertEquals(2,grow.size());
+            assertTrue(grow.get(0)[0].isResize());
+            assertEquals(137,grow.get(0)[0].count);
+            assertFalse(grow.get(1)[0].isResize());
+            byte[] packet=PanelPreviewProtocol.update(lane,11,1,grow.get(0),23);
+            assertEquals(19,packet.length);
+            assertEquals(lane,packet[2]);
+            assertArrayEquals(new byte[]{0,0,0,0,0,(byte)137,0,0},
+                java.util.Arrays.copyOfRange(packet,11,19));
+
+            JSONObject smaller=new JSONObject(draft.toString()).put("pixels",80);
+            smaller.getJSONArray("zones").getJSONObject(0).put("pixels",80);
+            GeometryTransactionManager.MappedLane shrink=
+                GeometryTransactionManager.fromV4SaveCandidate(lane,
+                    PanelV4DraftCodec.encode(lane,smaller,base));
+            List<PanelPreviewProtocol.UpdateDescriptor[]> reduced=shrink.resizeBatches(full,137,23);
+            assertEquals(2,reduced.size());
+            assertFalse(reduced.get(0)[0].isResize());
+            assertTrue(reduced.get(1)[0].isResize());
+            assertEquals(80,reduced.get(1)[0].count);
+
+            List<PanelPreviewProtocol.UpdateDescriptor[]> clear=zero.resizeBatches(shrink,80,23);
+            assertEquals(2,clear.size());
+            assertEquals(0x20,clear.get(0)[0].roleFlags);
+            assertTrue(clear.get(1)[0].isResize());
+            assertEquals(0,clear.get(1)[0].count);
+            assertTrue(zero.resizeBatches(zero,0,23).isEmpty());
+            assertEquals(0,PanelPreviewProtocol.begin(lane,7,0,3)[5]);
+        }
+    }
+
     @Test public void acknowledgedLiveAndAtomicSaveUseIdenticalFullPhysicalGeometry() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] factory=PanelV4LayoutProtocol.expectedFactoryMap(lane);

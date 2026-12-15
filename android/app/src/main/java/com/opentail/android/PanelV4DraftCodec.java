@@ -26,6 +26,16 @@ final class PanelV4DraftCodec {
     static int savedSelectorPixels(JSONObject confirmedOutput) {
         return confirmedOutput==null?0:Math.max(0,confirmedOutput.optInt("pixels",0));
     }
+    /** Explicit zero removes the selected lane's draft geometry, not its metadata. */
+    static JSONObject zeroDraft(JSONObject current) throws Exception {
+        JSONObject next=new JSONObject(current.toString());
+        next.put("pixels",0).put("zones",new JSONArray()).put("panels",new JSONArray())
+            .put("v4_advanced",false);
+        next.remove("panel_id");
+        next.remove("panel_name");
+        return next;
+    }
+
     // Stable persisted geometry is independent of preview telemetry (including
     // state ERROR or a live capacity different from the saved pixel count).
     static boolean stableSaved(PanelPreviewProtocol.LaneSnapshot snapshot) {
