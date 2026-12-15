@@ -374,6 +374,10 @@ static void pz_remove_panel(ot_pz_output_t *out,unsigned index){
     out->panel_count--;
     memset(&out->panels[out->panel_count],0,sizeof(out->panels[0]));
 }
+bool ot_pz_range_update_is_resize(const ot_pz_range_update_t *u){
+    return u&&u->panel_id==0u&&u->zone_id==0u&&u->range_id==0u&&
+        u->start==0u&&u->role_flags==0u;
+}
 static bool pz_apply_one_update(ot_pz_output_t *out,unsigned lane,
                                 const ot_pz_range_update_t *u){
     if(!out||!u||(u->role_flags&0xc0u)!=0u)return false;
@@ -478,8 +482,12 @@ bool ot_pz_preview_apply_updates(ot_pz_preview_t *state,unsigned lane,
     static ot_pz_preview_t candidate;
     candidate=*state;
     ot_pz_output_t *out=&candidate.candidate.outputs[lane];
-    for(size_t i=0;i<update_count;i++)
-        if(!pz_apply_one_update(out,lane,&updates[i]))return false;
+    for(size_t i=0;i<update_count;i++){
+        if(ot_pz_range_update_is_resize(&updates[i])){
+            if(updates[i].count>OT_PZ_MAX_PIXELS)return false;
+            out->active_pixels=updates[i].count;
+        }else if(!pz_apply_one_update(out,lane,&updates[i]))return false;
+    }
     if(!ot_pz_valid(&candidate.candidate))return false;
     candidate.expires_ms=state->expires_ms; /* UPDATE does not extend the lease. */
     *state=candidate;

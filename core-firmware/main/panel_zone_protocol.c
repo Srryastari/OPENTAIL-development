@@ -43,7 +43,7 @@ bool ot_pz_tx_parse_control(const uint8_t *p,size_t n,
         parsed.base_revision=(uint16_t)(p[3]|((uint16_t)p[4]<<8));
         parsed.pixel_capacity=(uint16_t)(p[5]|((uint16_t)p[6]<<8));
         parsed.schema_version=p[7];
-        if(parsed.base_revision==0u||parsed.pixel_capacity==0u||
+        if(parsed.base_revision==0u||
            parsed.schema_version==0u)return false;
     }else if(parsed.opcode==OT_PZ_TX_OP_COMMIT){
         if(n!=11u||p[2]>=OT_PZ_OUTPUTS)return false;

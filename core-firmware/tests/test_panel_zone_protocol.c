@@ -165,6 +165,44 @@ static void migrated_wire_id_aliases(void){
     ot_pz_preview_cancel(&preview);
 }
 
+static void sequenced_resize_is_lane_local_and_never_leaves_invalid_geometry(void){
+    ot_pz_controller_t saved;
+    ot_pz_defaults(&saved);
+    saved.outputs[1].active_pixels=53u;
+    ot_pz_preview_t preview={0},other={0};
+    assert(ot_pz_preview_begin(&preview,&saved,0u,7u,7u,false,100u));
+    assert(ot_pz_preview_begin(&other,&saved,1u,7u,7u,false,100u));
+    ot_pz_range_update_t resize={.count=137u},zone={
+        .panel_id=1u,.zone_id=2u,.count=137u,.role_flags=0x0fu};
+    assert(ot_pz_range_update_is_resize(&resize));
+    assert(ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,101u));
+    assert(ot_pz_preview_apply_updates(&preview,0u,&zone,1u,7u,7u,false,102u));
+    const ot_pz_preview_t before=preview, untouched=other;
+
+    resize.count=80u;
+    assert(!ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,103u));
+    assert(memcmp(&before,&preview,sizeof(before))==0);
+    zone.count=80u;
+    assert(ot_pz_preview_apply_updates(&preview,0u,&zone,1u,7u,7u,false,104u));
+    assert(ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,105u));
+    assert(preview.candidate.outputs[0].active_pixels==80u);
+    assert(preview.candidate.outputs[0].zones[0].ranges[0].count==80u);
+
+    resize.count=OT_PZ_MAX_PIXELS+1u;
+    assert(!ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,106u));
+    resize.count=0u;
+    assert(!ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,107u));
+    zone.count=0u;zone.role_flags=0x20u;
+    assert(ot_pz_preview_apply_updates(&preview,0u,&zone,1u,7u,7u,false,108u));
+    assert(ot_pz_preview_apply_updates(&preview,0u,&resize,1u,7u,7u,false,109u));
+    assert(preview.candidate.outputs[0].active_pixels==0u);
+    assert(preview.candidate.outputs[0].panel_count==0u);
+    assert(preview.candidate.outputs[0].zone_count==0u);
+    assert(memcmp(&saved.outputs[1],&preview.candidate.outputs[1],sizeof(saved.outputs[1]))==0);
+    assert(memcmp(&other,&untouched,sizeof(other))==0);
+    assert(saved.outputs[0].active_pixels==0u);
+}
+
 static void control_packets(void){
     ot_pz_tx_control_packet_t parsed={0};
     const uint8_t begin[8]={0xfe,0x01,1u,0x34,0x12,0x80,0x00,0x03};
@@ -199,7 +237,8 @@ static void control_packets(void){
     memcpy(bad,begin,sizeof(begin));bad[3]=0u;bad[4]=0u;
     assert(!ot_pz_tx_parse_control(bad,sizeof(begin),&parsed));
     memcpy(bad,begin,sizeof(begin));bad[5]=0u;bad[6]=0u;
-    assert(!ot_pz_tx_parse_control(bad,sizeof(begin),&parsed));
+    assert(ot_pz_tx_parse_control(bad,sizeof(begin),&parsed));
+    assert(parsed.pixel_capacity==0u);
     memcpy(bad,begin,sizeof(begin));bad[7]=0u;
     assert(!ot_pz_tx_parse_control(bad,sizeof(begin),&parsed));
     memcpy(bad,cancel,sizeof(cancel));memset(bad+3,0,4u);
@@ -266,6 +305,7 @@ int main(void){
     layout_chunk_limits();
     idle_and_session_status_capacity();
     control_packets();
+    sequenced_resize_is_lane_local_and_never_leaves_invalid_geometry();
     role_sentinel_semantics();
     migrated_wire_id_aliases();
     return 0;

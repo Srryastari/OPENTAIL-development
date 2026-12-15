@@ -156,6 +156,9 @@ bool ot_pz_preview_begin(ot_pz_preview_t *state,
 bool ot_pz_preview_update(ot_pz_preview_t *state,unsigned lane,
                           const ot_pz_output_t *next,uint16_t base_revision,
                           uint16_t active_revision,bool pending,uint32_t now_ms);
+/* Exact reserved UPDATE descriptor: zero IDs, slot, start and flags;
+ * count carries the new capacity, including zero. */
+bool ot_pz_range_update_is_resize(const ot_pz_range_update_t *update);
 bool ot_pz_preview_apply_updates(ot_pz_preview_t *state,unsigned lane,
                           const ot_pz_range_update_t *updates,size_t update_count,
                           uint16_t base_revision,uint16_t active_revision,

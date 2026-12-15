@@ -7,6 +7,7 @@
 /* Panel CFG offset commands retain their five-byte header. A legacy read
  * implicitly requests 15 bytes. Bit 5 allows an explicit larger count. */
 #define OT_PZ_CFG_CAP_WIDE_CHUNKS 0x20u
+#define OT_PZ_CFG_CAP_RESIZE_UPDATE 0x40u
 #define OT_PZ_CFG_LEGACY_CHUNK 15u
 #define OT_PZ_CFG_MAX_CHUNK 224u
 #define OT_PZ_CFG_HEADER_BYTES 5u
@@ -91,7 +92,9 @@ bool ot_pz_tx_parse_control(const uint8_t *packet,size_t length,
  * Descriptor = panel_id_low8:u8,zone_id_low8:u8,range_slot:u8,start:u16LE,
  * count:u16LE,role_flags:u8. The two IDs are low-byte aliases of the stable
  * 16-bit IDs in Panel v3 readback; zero is reserved. CORE resolves aliases
- * within the addressed lane and rejects ambiguous matches. New IDs use the
+ * within the addressed lane and rejects ambiguous matches. The negotiated
+ * resize extension reserves [0,0,0,0,0,countLE,0] for lane capacity;
+ * the atomic candidate must still pass full geometry validation. New IDs use the
  * reserved 0x8000 (Panel) and 0x4000 (Zone) namespaces. Payload must fit one
  * ATT write command (ATT_MTU - 3). */
 bool ot_pz_tx_parse_update(const uint8_t *packet,size_t length,uint16_t att_mtu,

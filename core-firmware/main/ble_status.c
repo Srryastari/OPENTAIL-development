@@ -465,7 +465,7 @@ static int panel_caps_read(uint16_t conn,uint16_t handle,
     const uint8_t caps[11]={
         OT_PZ_WIRE_VERSION,OT_PZ_SCHEMA_VERSION,
         OT_PZ_MAX_PANELS_PER_OUTPUT,OT_PZ_MAX_ZONES_PER_OUTPUT,
-        OT_PZ_MAX_RANGES_PER_ZONE,0x1fu|OT_PZ_CFG_CAP_WIDE_CHUNKS, /* bit4: live capacity, bit5: explicit chunk length */
+        OT_PZ_MAX_RANGES_PER_ZONE,0x1fu|OT_PZ_CFG_CAP_WIDE_CHUNKS|OT_PZ_CFG_CAP_RESIZE_UPDATE,
         (uint8_t)OT_PZ_MAX_WIRE_BYTES,(uint8_t)(OT_PZ_MAX_WIRE_BYTES>>8),
         15u,(uint8_t)(OT_PZ_PREVIEW_LEASE_MS/1000u),(uint8_t)OT_MAX_BRIGHTNESS
     };
@@ -1076,6 +1076,9 @@ static int panel_preview_update_write(uint16_t conn,uint16_t handle,
         }
         return 0;
     }
+    for(size_t i=0;i<update.descriptor_count;i++)
+        if(ot_pz_range_update_is_resize(&update.descriptors[i]))
+            panel_preview_tx.pixel_capacity=update.descriptors[i].count;
     panel_preview_tx.last_sequence=update.sequence;
     panel_preview_tx.last_packet_crc32=update.packet_crc32;
     panel_preview_tx.has_sequence=true;
