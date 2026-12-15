@@ -86,7 +86,12 @@ int main(void){
     for(unsigned k=0;k<32;k++){
         assert(ot_wled_fx_render(&c,&glitter,k*16u,p,97u));
         blue_seen|=has(p,97u,blue);
-        for(size_t i=0;i<97;i++)assert(eq(p[i],red)||eq(p[i],blue));
+        size_t sparkles=0u;
+        for(size_t i=0;i<97;i++){
+            assert(eq(p[i],(ot_wled_rgb_t){51u,0u,0u})||eq(p[i],blue));
+            if(eq(p[i],blue))sparkles++;
+        }
+        assert(sparkles<=1u);
     }
     assert(blue_seen);
     ot_wled_fx_reset(&glitter);

@@ -162,6 +162,14 @@ void ot_sw_idf_render_cycle(bool all_outputs_completed,bool any_output_completed
         ESP_LOGI(TAG,"one ESP has 60s continuous input + full RMT progress; boot streak cleared in RTC, no flash write");
     }
 }
+void ot_sw_idf_render_idle(void){
+    /* Zero-output task liveness is not physical RMT progress. */
+    if(!render_user)return;
+    inject_fault(2u);inject_fault(5u);inject_fault(6u);inject_fault(7u);
+    uint32_t ignored=0u;
+    (void)ot_sw_stability_window_update(&stable_window,clock_ms(),false,&ignored);
+    (void)esp_task_wdt_reset_user(render_user);
+}
 bool ot_sw_idf_decorative_inhibited(void){
     return __atomic_load_n(&recovery_inhibit,__ATOMIC_ACQUIRE);
 }

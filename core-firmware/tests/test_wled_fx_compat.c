@@ -10,7 +10,147 @@ static int eq(ot_wled_rgb_t a,ot_wled_rgb_t b) {
     return a.r==b.r && a.g==b.g && a.b==b.b;
 }
 
+/* Owner policy: independent color, fixed-time hold, one sparkle per zone, 20% background,
+ * no state/phase reset on live slider/palette edits. All slider values. */
+static void test_glitter_visibility(void) {
+    static ot_wled_rgb_t frame[8192], prior[8192], base[8192];
+    const size_t lengths[]={1u,2u,7u,17u,100u,522u,2048u,8192u};
+    for(unsigned mode=0;mode<2u;mode++){
+        ot_wled_fx_config_t cfg={.effect_id=mode?103u:87u,
+            .speed=0u,.brightness=255u,.frame_time_ms=23u,
+            .palette_id=mode?0u:2u,.foreground={255u,0u,0u},
+            .background={0u,0u,255u},.tertiary_set=true,
+            .tertiary={255u,255u,255u}};
+        for(size_t k=0;k<sizeof(lengths)/sizeof(lengths[0]);k++){
+            const size_t len=lengths[k];
+            ot_wled_fx_state_t state={0};
+            cfg.brightness=255u;cfg.intensity=0u;
+            assert(ot_wled_fx_render(&cfg,&state,0u,base,len));
+            for(size_t i=0;i<len;i++)assert(eq(base[i],(ot_wled_rgb_t){51,0,0}));
+            memset(prior,0,sizeof(prior));
+            size_t previous=0;
+            for(unsigned n=0;n<=255u;n++){
+                cfg.intensity=(uint8_t)n;
+                assert(ot_wled_fx_render(&cfg,&state,0u,frame,len));
+                size_t active=0;
+                for(size_t i=0;i<len;i++){
+                    const bool spark=eq(frame[i],(ot_wled_rgb_t){255,255,255});
+                    if(spark)active++;
+                    else assert(eq(frame[i],base[i]));
+                    if(eq(prior[i],(ot_wled_rgb_t){255,255,255}))assert(spark);
+                }
+                assert(active>=previous && active<=1u);
+                if(n==0u)assert(active==0u);
+                /* WLED full intensity is 255/256 probability, not unconditional. */
+                previous=active;memcpy(prior,frame,len*sizeof(*frame));
+            }
+            for(unsigned brightness=0;brightness<=255u;brightness++){
+                cfg.brightness=(uint8_t)brightness;
+                assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
+                for(size_t i=0;i<len;i++){
+                    const uint8_t b=(uint8_t)brightness;
+                    assert(eq(frame[i],eq(prior[i],(ot_wled_rgb_t){255,255,255})?
+                        (ot_wled_rgb_t){b,b,b}:(ot_wled_rgb_t){(uint8_t)((b*51u+127u)/255u),0,0}));
+                }
+            }
+            cfg.brightness=255u;
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
+            assert(memcmp(frame,prior,len*sizeof(*frame))==0);
+            /* Independent authored color, including explicit black. */
+            cfg.tertiary=(ot_wled_rgb_t){0u,255u,0u};
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
+            for(size_t i=0;i<len;i++)assert(eq(frame[i],
+                eq(prior[i],(ot_wled_rgb_t){255,255,255})?
+                cfg.tertiary:base[i]));
+            cfg.tertiary=(ot_wled_rgb_t){0u,0u,0u};
+            assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
+            for(size_t i=0;i<len;i++)assert(eq(frame[i],
+                eq(prior[i],(ot_wled_rgb_t){255,255,255})?
+                cfg.tertiary:base[i]));
+            cfg.tertiary=(ot_wled_rgb_t){255u,255u,255u};
+            if(!mode){
+                cfg.palette_id=3u;cfg.foreground=(ot_wled_rgb_t){0,0,255};
+                cfg.background=cfg.foreground;
+                assert(ot_wled_fx_render(&cfg,&state,14u,frame,len));
+                for(size_t i=0;i<len;i++)assert(eq(frame[i],
+                    eq(prior[i],(ot_wled_rgb_t){255,255,255})?
+                    cfg.tertiary:(ot_wled_rgb_t){0,0,51}));
+                cfg.palette_id=2u;cfg.foreground=(ot_wled_rgb_t){255,0,0};
+            }
+            /* A flash is anchored to its actual first rendered frame.
+             * Hold through 14ms; at 15ms advance exactly once. */
+            cfg.foreground=(ot_wled_rgb_t){255,0,0};
+            assert(state.step==0u && state.aux0==1u);
+            ot_wled_fx_state_t other={0};
+            ot_wled_fx_reset(&other);
+            cfg.frame_time_ms=8u;
+            assert(ot_wled_fx_render(&cfg,&state,15u,frame,len));
+            assert(state.step==15u);
+            cfg.frame_time_ms=42u;
+            assert(ot_wled_fx_render(&cfg,&other,15u,base,len));
+            assert(other.step==15u);
+            assert(memcmp(frame,base,len*sizeof(*frame))==0);
+            /* Irregular and slower-than-15ms intervals must emit a visible
+             * current set, never create expired intermediate flashes.
+             * Also verify no premature replacement at a 15ms boundary
+             * relative to an off-grid actual frame timestamp. */
+            const uint32_t ticks[]={16u,23u,29u,30u,47u,89u,90u,103u,104u,
+                                    137u,237u,251u,252u,1252u};
+            uint32_t anchor=15u,last=15u;
+            memcpy(prior,frame,len*sizeof(*frame));
+            for(size_t f=0;f<sizeof(ticks)/sizeof(ticks[0]);f++){
+                const uint32_t now=ticks[f];
+                cfg.frame_time_ms=(uint16_t)(now-last);
+                const bool expired=(uint32_t)(now-anchor)>=15u;
+                if(expired)anchor=now;
+                assert(ot_wled_fx_render(&cfg,&state,now,frame,len));
+                assert(state.step==anchor);
+                size_t active=0;
+                for(size_t i=0;i<len;i++)
+                    if(eq(frame[i],(ot_wled_rgb_t){255,255,255}))active++;
+                assert(active<=1u);
+                if(!expired)assert(memcmp(frame,prior,len*sizeof(*frame))==0);
+                memcpy(prior,frame,len*sizeof(*frame));
+                last=now;
+            }
+            /* Timestamp wrap: 14ms retained, exactly 15ms advances. */
+            ot_wled_fx_reset(&other);
+            assert(ot_wled_fx_render(&cfg,&other,UINT32_MAX-7u,frame,len));
+            assert(other.step==UINT32_MAX-7u);
+            assert(ot_wled_fx_render(&cfg,&other,6u,base,len));
+            assert(other.step==UINT32_MAX-7u);
+            assert(memcmp(frame,base,len*sizeof(*frame))==0);
+            assert(ot_wled_fx_render(&cfg,&other,7u,base,len));
+            assert(other.step==7u);
+            /* Length-independent probability, full contrast and bounded count. */
+            for(unsigned intensity=0u;intensity<=255u;intensity+=85u){
+                ot_wled_fx_reset(&other);
+                cfg.intensity=(uint8_t)intensity;
+                size_t lit=0u;
+                for(unsigned trial=0;trial<1024u;trial++){
+                    assert(ot_wled_fx_render(&cfg,&other,trial*15u,frame,len));
+                    size_t active=0u;
+                    for(size_t i=0;i<len;i++){
+                        if(eq(frame[i],(ot_wled_rgb_t){255,255,255}))active++;
+                        else assert(eq(frame[i],(ot_wled_rgb_t){51,0,0}));
+                    }
+                    assert(active<=1u);
+                    lit+=active;
+                }
+                if(intensity==0u)assert(lit==0u);
+                else {
+                    const size_t expected=1024u*intensity/256u;
+                    assert(lit+80u>=expected && lit<=expected+80u);
+                }
+            }
+            ot_wled_fx_reset(&other);ot_wled_fx_reset(&state);
+        }
+    }
+    puts("PASS owner Glitter/Solid Glitter 87/103: all 256 slider values, 1..8192 LEDs, one sparkle, 20% background, WLED probability, render-anchored 15ms hold, slow/irregular cadence and wrap, full RGB, explicit black, palette and cadence continuity");
+}
+
 int main(void) {
+    test_glitter_visibility();
     /* The catalog grows toward 120 source-derived modes; test all registered
      * IDs without forcing CI changes for every newly ported mode. */
     uint16_t ids[120]={0};
@@ -535,7 +675,10 @@ int main(void) {
     c.effect_id=OT_WLED_SOLID_GLITTER;c.intensity=0;
     ot_wled_fx_reset(&s);
     assert(ot_wled_fx_render(&c,&s,0,p,31));
-    for(size_t i=0;i<31;i++)assert(eq(p[i],c.foreground));
+    for(size_t i=0;i<31;i++)assert(eq(p[i],(ot_wled_rgb_t){
+        (uint8_t)((c.foreground.r*51u+127u)/255u),
+        (uint8_t)((c.foreground.g*51u+127u)/255u),
+        (uint8_t)((c.foreground.b*51u+127u)/255u)}));
 
     /* The Chase Random and both Stream source ports remain deterministic
      * for a given local RNG seed and output length, with no bus hardcoding. */

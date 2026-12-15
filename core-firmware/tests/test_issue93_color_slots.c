@@ -75,25 +75,44 @@ int main(void){
 
     cfg.effect_id=OT_WLED_SOLID_GLITTER;
     cfg.intensity=255u;
+    const ot_wled_rgb_t glitter_bg={51u,0u,0u};
     int saw_glitter=0;
     for(unsigned k=0;k<16u;k++){
         assert(ot_wled_fx_render(&cfg,&st,k*16u,pixels,97u));
-        for(size_t i=0;i<97u;i++)
-            assert(same(pixels[i],red)||same(pixels[i],blue));
+        {
+            size_t sparkles=0u;
+            for(size_t i=0;i<97u;i++){
+                assert(same(pixels[i],glitter_bg)||same(pixels[i],blue));
+                if(same(pixels[i],blue))sparkles++;
+            }
+            assert(sparkles<=1u);
+        }
         saw_glitter|=found(pixels,97u,blue);
     }
     assert(saw_glitter);
     cfg.tertiary=black;
     assert(ot_wled_fx_render(&cfg,&st,512u,pixels,97u));
-    for(size_t i=0;i<97u;i++)
-        assert(same(pixels[i],red)||same(pixels[i],black));
+    {
+        size_t sparkles=0u;
+        for(size_t i=0;i<97u;i++){
+            assert(same(pixels[i],glitter_bg)||same(pixels[i],black));
+            if(same(pixels[i],black))sparkles++;
+        }
+        assert(sparkles<=1u);
+    }
     /* Legacy calls with zero-initialized tertiary retain white glitter. */
     cfg.tertiary_set=false;
     saw_glitter=0;
     for(unsigned k=0;k<16u;k++){
         assert(ot_wled_fx_render(&cfg,&st,1024u+k*16u,pixels,97u));
-        for(size_t i=0;i<97u;i++)
-            assert(same(pixels[i],red)||same(pixels[i],white));
+        {
+            size_t sparkles=0u;
+            for(size_t i=0;i<97u;i++){
+                assert(same(pixels[i],glitter_bg)||same(pixels[i],white));
+                if(same(pixels[i],white))sparkles++;
+            }
+            assert(sparkles<=1u);
+        }
         saw_glitter|=found(pixels,97u,white);
     }
     assert(saw_glitter);

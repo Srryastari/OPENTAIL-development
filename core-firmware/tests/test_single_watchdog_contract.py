@@ -90,6 +90,10 @@ assert render.index("led_strip_refresh_async_done(strip[ch])") < render.index(
 assert render.index("any_output_completed=true;") < render.index(
     "ot_sw_idf_render_cycle(full_frame,any_output_completed,")
 assert "if(full_frame && ot_sw_idf_stable() &&" in render
+idle=part(adapter,"void ot_sw_idf_render_idle(void){","bool ot_sw_idf_decorative_inhibited(void){")
+assert "esp_task_wdt_reset_user(render_user)" in idle and "completed_frames" not in idle
+assert "ot_sw_stability_window_update(&stable_window,clock_ms(),false,&ignored)" in idle
+assert "if(all_settled&&!any_output_completed&&output_runtime_fault_mask==0u&&!config_recovery_fault)" in render
 assert render.index("ot_sw_idf_render_cycle(") < render.index("ot_ota_confirm_boot(true)")
 assert 'if(ot_sw_idf_decorative_inhibited())' in render
 for token in ("ot_fx_bank_stop_all(&fx_bank)","native_show.mode=OT_SHOW_OFF",
