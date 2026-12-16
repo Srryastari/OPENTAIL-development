@@ -2057,7 +2057,7 @@ class ComposeMainActivity : ComponentActivity() {
                     Caption(savedTotal.toString()+" saved LEDs",t)
                 } else {
                     val lane=captureOutput.intValue
-                    Caption("O"+(lane+1)+" · "+PanelV4DraftCodec.savedSelectorPixels(outputs[lane])+" saved LEDs",t)
+                    Caption(PanelV4DraftCodec.savedSelectorLabel(lane,outputs[lane]),t)
                 }
             }
             if(layoutMessage.isNotEmpty()) Caption(layoutMessage,t)
@@ -3561,13 +3561,8 @@ class ComposeMainActivity : ComponentActivity() {
             }
             if(outputLayouts[index]==null)outputLoadStatus[index]="busy"
         }
-        fun outputTab(which:Int):String {
-            // Selection identifies the SAVED controller lane. An unsaved local
-            // draft can be 522 LEDs while the actual saved O2 remains zero.
-            // Never borrow a hardware RMT buffer budget or an editor value.
-            val savedPixels=PanelV4DraftCodec.savedSelectorPixels(outputs[which])
-            return "O"+(which+1)+" · "+savedPixels+" LEDs"
-        }
+        fun outputTab(which:Int):String =
+            PanelV4DraftCodec.savedSelectorLabel(which,outputs[which])
         // String snapshots make edits observable without mutating the last
         // confirmed hardware readback. A failed save cannot masquerade as NVS.
         var draftText by remember(index, outputReadbackEpoch[index]) {

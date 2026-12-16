@@ -20,9 +20,15 @@ final class PanelV4DraftCodec {
 
     private PanelV4DraftCodec() {}
 
-    /* Output picker indicates SAVED Panel v4 state, not the independently
-     * editable, potentially stale/unsaved local output draft. Until an
-     * authoritative lane snapshot arrives, the universal count is 0. */
+    /** Labels only use confirmed controller data. An unread lane is not a
+     * confirmed empty lane, even though a genuinely fresh lane defaults to zero. */
+    static String savedSelectorLabel(int lane,JSONObject confirmedOutput) {
+        String output="O"+(lane+1)+" · ";
+        if(confirmedOutput==null)return output+"Saved count unknown";
+        return output+savedSelectorPixels(confirmedOutput)+" saved LEDs";
+    }
+
+    /* Numeric aggregation uses only confirmed snapshots at its display site. */
     static int savedSelectorPixels(JSONObject confirmedOutput) {
         return confirmedOutput==null?0:Math.max(0,confirmedOutput.optInt("pixels",0));
     }

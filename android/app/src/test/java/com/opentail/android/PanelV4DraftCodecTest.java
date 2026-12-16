@@ -76,6 +76,19 @@ public class PanelV4DraftCodecTest {
             assertArrayEquals(before,PanelV4DraftCodec.encode(lane,draft,snapshot(before,1)));
         }
     }
+    @Test public void selectorDistinguishesUnreadFromConfirmedZeroAndForty() throws Exception {
+        for(int lane=0;lane<2;lane++) {
+            String prefix="O"+(lane+1)+" · ";
+            byte[] wire=PanelV4LayoutProtocol.expectedFactoryMap(lane);
+            assertEquals(prefix+"Saved count unknown",PanelV4DraftCodec.savedSelectorLabel(lane,null));
+            assertEquals(prefix+"0 saved LEDs",PanelV4DraftCodec.savedSelectorLabel(lane,
+                PanelV4DraftCodec.fromSnapshot(snapshot(wire,7))));
+            put16(wire,2,40);
+            assertEquals(prefix+"40 saved LEDs",PanelV4DraftCodec.savedSelectorLabel(lane,
+                PanelV4DraftCodec.fromSnapshot(snapshot(wire,8))));
+        }
+    }
+
     @Test public void savedCountsRequireDurableReadbackForThatOutput() throws Exception {
         for(int lane=0;lane<2;lane++) {
             byte[] wire=PanelV4LayoutProtocol.expectedFactoryMap(lane);
