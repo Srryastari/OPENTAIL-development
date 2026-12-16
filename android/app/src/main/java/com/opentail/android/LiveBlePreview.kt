@@ -56,11 +56,14 @@ internal class LiveBlePreview(
         // No keepalive, timeout or NVS write.
         val third = frame.tertiary
         if(third != null && !TertiaryFxCommand.supported(frame.effectId)){
-            report("Third color is not verified for this CORE effect; local preview only")
+            stop()
+            report("Third color is not verified for this CORE effect; playback stopped")
             return@Runnable
         }
-        if(third != null && !ble.canTertiaryFx()){
-            report("CORE fx-tertiary-v1 unavailable; third color stays local; update firmware")
+        if(third != null && !ble.canTertiaryFxFor(frame.effectId,frame.paletteId)){
+            // Never leave an unrelated old effect playing as if selection succeeded.
+            stop()
+            report("Selected effect's third-color capability unavailable; playback stopped")
             return@Runnable
         }
         val fg=frame.foreground
@@ -70,14 +73,14 @@ internal class LiveBlePreview(
                 frame.effectId,frame.chainMask,frame.zoneMask,
                 (fg shr 16) and 255,(fg shr 8) and 255,fg and 255,
                 (bg shr 16) and 255,(bg shr 8) and 255,bg and 255,
-                frame.brightness.coerceIn(0,24),
+                frame.brightness.coerceIn(0,255),
                 frame.speed.coerceIn(0,255),frame.intensity.coerceIn(0,255),
                 frame.paletteId,third)
         else ble.showContinuousFx(
             frame.effectId,frame.chainMask,frame.zoneMask,
             (fg shr 16) and 255,(fg shr 8) and 255,fg and 255,
             (bg shr 16) and 255,(bg shr 8) and 255,bg and 255,
-            frame.brightness.coerceIn(0,24),
+            frame.brightness.coerceIn(0,255),
             frame.speed.coerceIn(0,255),frame.intensity.coerceIn(0,255),
             frame.paletteId)
     }

@@ -43,6 +43,28 @@ public class OfflinePreviewSettingsTest {
         assertArrayEquals(new int[]{0xff123456,0xffabcdef,240,255,24,13},OfflinePreviewSettings.read(9,read));
     }
 
+    @Test public void palettePlaybackRetainsExactEffectScopedSelectionOnReturn(){
+        Map<String,Integer> values=new HashMap<>();
+        OfflinePreviewSettings.Reader read=(key,fb)->values.getOrDefault(key,fb);
+        values.put("effectId",38);values.put("paletteId",4);
+        OfflinePreviewSettings.snapshot(38,read,values::put);
+        values.put("effectId",65);values.put("paletteId",200);
+        OfflinePreviewSettings.snapshot(65,read,values::put);
+        values.put("effectId",38);values.put("paletteId",200); // stale global
+        int palette=OfflinePreviewSettings.read(38,read)[5];
+        assertEquals(4,palette);
+        assertTrue(ShowSelectionGate.thirdApplies(38,palette));
+        byte[] p=TertiaryFxCommand.encode(38,1,1,255,0,0,0,0,0,255,128,128,palette,0);
+        assertEquals(38,p[2]&255);assertEquals(4,p[15]&255);
+        values.put("effectId",65);values.put("paletteId",4);
+        palette=OfflinePreviewSettings.read(65,read)[5];
+        assertEquals(200,palette);
+        p=ContinuousFxCommand.encode(65,1,1,255,0,0,0,0,0,255,128,128,palette);
+        assertEquals(65,p[2]&255);assertEquals(200,p[15]&255);
+        assertEquals(0,OfflinePreviewSettings.read(66,read)[5]); // source default, not previous palette
+        assertFalse(BleFxPalettePolicy.isWireCandidate(0,200)); // reject, never substitute
+    }
+
     @Test public void eachEffectScopeIgnoresOtherCurrentGlobalSettings(){
         Map<String,Integer> values=new HashMap<>();
         values.put("effectId",54);

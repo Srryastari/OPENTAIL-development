@@ -6,6 +6,19 @@ package com.opentail.android;
 final class BleFxPalettePolicy {
     private BleFxPalettePolicy() { }
 
+    /** Live choices reflect the pinned renderer, not sample UI metadata.
+     * Unverified custom slots are not offered as new physical choices. */
+    static boolean selectableLive(int effectId,int paletteId,int verifiedCustomId) {
+        return isWireCandidate(effectId,paletteId) &&
+            (paletteId<=72 || paletteId==verifiedCustomId);
+    }
+
+    static boolean hasLivePaletteControl(int effectId,int selectedPalette) {
+        // Keep a way to explicitly restore Default if an old app stored
+        // an unsupported palette, rather than silently replacing it.
+        return selectedPalette!=0 || isWireCandidate(effectId,2);
+    }
+
     static boolean isWireCandidate(int effectId, int paletteId) {
         if (effectId < 0 || effectId > 65535 || paletteId < 0 || paletteId > 200)
             return false;

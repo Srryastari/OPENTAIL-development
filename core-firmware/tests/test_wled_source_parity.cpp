@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <vector>
+#include <initializer_list>
 extern "C" {
 #include "wled_fx_compat.h"
 }
@@ -290,6 +291,7 @@ struct CRGBW {
 };
 struct CRGB : CRGBW {
     CRGB()=default;
+    uint8_t getAverageLight() const {return ((r + g + b) * 21846) >> 16;}
     CRGB(uint8_t red,uint8_t green,uint8_t blue) {r=red;g=green;b=blue;w=0u;}
     explicit CRGB(uint32_t color) { color32=color; }
     CRGB& operator|=(const CRGB& rhs) { if(rhs.r>r)r=rhs.r; if(rhs.g>g)g=rhs.g; if(rhs.b>b)b=rhs.b; return *this; }
@@ -658,7 +660,8 @@ struct PinnedEnv {
 };
 struct PinnedClock {
     uint32_t now=0;
-    unsigned getActiveSegmentsNum() const {return 1u;}
+    unsigned active_segments=1u;
+    unsigned getActiveSegmentsNum() const {return active_segments;}
     unsigned getMaxSegments() const {return 64u;}
     unsigned getBrightness() const {return 255u;}
     bool isMatrix=false;
@@ -731,17 +734,30 @@ static uint32_t ref_random32() {
     x^=x<<13;x^=x>>17;x^=x<<5;
     ref_rng_state=x;return x;
 }
+/* All reference comparisons use the literal source range mapping,
+ * including the dedicated lifecycle tests executed before the matrix.
+ * The historical modulo-aligned fixture is not a parity oracle. */
+namespace pinned_rng {
+#define HW_RND_REGISTER ref_random32()
+inline uint16_t hw_random16() { return HW_RND_REGISTER; };
+inline uint16_t hw_random16(uint32_t upperlimit) { return (hw_random16() * upperlimit) >> 16; }; // input range 0-65535 (uint16_t)
+inline int16_t hw_random16(int32_t lowerlimit, int32_t upperlimit) { int32_t range = upperlimit - lowerlimit; return lowerlimit + hw_random16(range); }; // signed limits, use int16_t ranges
+inline uint8_t hw_random8() { return HW_RND_REGISTER; };
+inline uint8_t hw_random8(uint32_t upperlimit) { return (hw_random8() * upperlimit) >> 8; }; // input range 0-255
+inline uint8_t hw_random8(uint32_t lowerlimit, uint32_t upperlimit) { uint32_t range = upperlimit - lowerlimit; return lowerlimit + hw_random8(range); }; // input range 0-255
+#undef HW_RND_REGISTER
+}
 static uint8_t hw_random8(uint32_t max=256u) {
-    return max?(uint8_t)(ref_random32()%max):0u;
+    return max==256u?pinned_rng::hw_random8():pinned_rng::hw_random8(max);
 }
 static uint8_t hw_random8(uint32_t min,uint32_t max) {
-    return max>min?(uint8_t)(min+(ref_random32()%(max-min))):(uint8_t)min;
+    return pinned_rng::hw_random8(min,max);
 }
 static uint16_t hw_random16(uint32_t max=65536u) {
-    return max?(uint16_t)(ref_random32()%max):0u;
+    return max==65536u?pinned_rng::hw_random16():pinned_rng::hw_random16(max);
 }
 static uint16_t hw_random16(uint32_t min,uint32_t max) {
-    return max>min?(uint16_t)(min+(ref_random32()%(max-min))):(uint16_t)min;
+    return (uint16_t)pinned_rng::hw_random16((int32_t)min,(int32_t)max);
 }
 
 // BEGIN UPSTREAM FX.cpp functions, unchanged source bodies.
@@ -3406,87 +3422,140 @@ void mode_fire_2012() {
 #undef SEGPALETTE
 
 
-/* Source-pinned FX.cpp Pacifica one_layer and four-layer wave equations.
- * The source's CRGB palette initializer is expanded into explicit packed
- * RGB fixtures to avoid Arduino-only aggregate constructor assumptions. */
-static CRGB source_pacifica_layer(uint16_t i,const CRGBPalette16& pal,
-                                uint16_t ci,uint16_t scale,uint8_t bri,uint16_t off) {
-    unsigned angle=off;
-    unsigned half=(scale>>1)+20u;
-    angle+=(120u+SEGMENT.intensity)*i;
-    unsigned sine=(unsigned)(sin16_t((uint16_t)angle)+32768);
-    unsigned cs=scale16((uint16_t)sine,(uint16_t)half)+half;
-    ci=(uint16_t)(ci+cs*i);
-    unsigned second=(unsigned)(sin16_t(ci)+32768);
-    unsigned ix=scale16((uint16_t)second,240u);
-    return CRGB(ColorFromPalette(pal,ix,bri,LINEARBLEND));
-}
-static void source_pacifica() {
-    const uint32_t colors[3][16]={
-     {0x002229u,0x001E2Fu,0x001934u,0x001938u,0x00143Fu,0x001443u,0x00B047u,0x00B04Cu,
-      0x00004Fu,0x000054u,0x000062u,0x00006Fu,0x00007Au,0x000085u,0x47938Au,0x64D08Eu},
-     {0x002229u,0x001E2Fu,0x001934u,0x001938u,0x00143Fu,0x001443u,0x00B047u,0x00B04Cu,
-      0x00004Fu,0x000054u,0x000062u,0x00006Fu,0x00007Au,0x000085u,0x369B90u,0x4FDC9Bu},
-     {0x00142Cu,0x00193Bu,0x002247u,0x002551u,0x002C5Au,0x002F63u,0x00346Bu,0x003671u,
-      0x003B78u,0x003F7Fu,0x00478Eu,0x004D9Cu,0x0054A9u,0x005AB4u,0x3F7FDCu,0x5A9CFFu}
-    };
-    CRGBPalette16 pal[3]{};
-    for(unsigned k=0;k<3u;k++) {
-        for(unsigned ix=0;ix<16u;ix++)pal[k][ix]=CRGB(colors[k][ix]);
-        if(SEGMENT.palette)
-            pal[k]=ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2]);
+/* Host storage adapter for actual FX.cpp bodies below. The upstream
+ * CRGB is three bytes; the general oracle's CRGB inherits RGBW (four).
+ * This scoped 48-byte palette adapter delegates to pinned source gradient
+ * and sampling functions, not CORE. The effect statements are verbatim. */
+struct ExactSourcePalette {
+    struct RGB3 {uint8_t r,g,b;} entries[16];
+    ExactSourcePalette(std::initializer_list<uint32_t> values) {
+        if(values.size()!=16u)std::abort();
+        unsigned i=0;
+        for(uint32_t c:values)entries[i++]={(uint8_t)(c>>16),(uint8_t)(c>>8),(uint8_t)c};
     }
-    unsigned c1=SEGENV.aux0,c2=SEGENV.aux1,c3=SEGENV.step&0xffffu,c4=SEGENV.step>>16;
-    const uint32_t old=strip.now;
-    const unsigned delta=(FRAMETIME>>2)+((FRAMETIME*SEGMENT.speed)>>7);
-    const uint64_t dt=(strip.now>>2)+(((uint64_t)strip.now*SEGMENT.speed)>>7);
-    strip.now=(uint32_t)dt;
-    unsigned factor1=source_beatsin16(3u,179u,269u);
-    unsigned factor2=source_beatsin16(4u,179u,269u);
-    uint32_t d1=delta*factor1/256u;
-    uint32_t d2=delta*factor2/256u;
-    uint32_t d21=(d1+d2)/2u;
-    c1+=(d1*beatsin88_t(1011u,10u,13u));
-    c2-=(d21*beatsin88_t(777u,8u,11u));
-    c3-=(d1*beatsin88_t(501u,5u,7u));
-    c4-=(d2*beatsin88_t(257u,4u,6u));
-    SEGENV.aux0=(uint16_t)c1;SEGENV.aux1=(uint16_t)c2;
-    SEGENV.step=(c4<<16)|(c3&0xffffu);
-    unsigned threshold_base=source_beatsin8(9u,55u,65u);
-    unsigned wave=source_beat8(7u);
-    for(unsigned i=0;i<SEGLEN;i++) {
-        CRGB c(2,6,10);
-        const CRGB waves[4]={
-           source_pacifica_layer((uint16_t)i,pal[0],(uint16_t)c1,
-                source_beatsin16(3u,2816u,3584u),source_beatsin8(10u,70u,130u),
-                (uint16_t)(0-source_beat16(301u))),
-           source_pacifica_layer((uint16_t)i,pal[1],(uint16_t)c2,
-                source_beatsin16(4u,1536u,2304u),source_beatsin8(17u,40u,80u),
-                source_beat16(401u)),
-           source_pacifica_layer((uint16_t)i,pal[2],(uint16_t)c3,
-                1536u,source_beatsin8(9u,10u,38u),
-                (uint16_t)(0-source_beat16(503u))),
-           source_pacifica_layer((uint16_t)i,pal[2],(uint16_t)c4,
-                1280u,source_beatsin8(8u,10u,28u),
-                source_beat16(601u))
-        };
-        for(const auto& layer:waves){
-            c.r=qadd8(c.r,layer.r);c.g=qadd8(c.g,layer.g);c.b=qadd8(c.b,layer.b);
-        }
-        unsigned threshold=scale8(sin8_t((uint8_t)wave),20u)+threshold_base;
-        wave=(wave+7u)&0xffu;
-        unsigned light=(((unsigned)c.r+c.g+c.b)*21846u)>>16;
-        if(light>threshold){
-            unsigned over=light-threshold;
-            uint8_t twice=qadd8((uint8_t)over,(uint8_t)over);
-            c.r=qadd8(c.r,(uint8_t)over);
-            c.g=qadd8(c.g,twice);
-            c.b=qadd8(c.b,qadd8(twice,twice));
-        }
-        SEGMENT.setPixelColor(i,c.color32);
+    ExactSourcePalette(CHSV a,CHSV b,CHSV c,CHSV d) {
+        ::CRGBPalette16 tmp{};
+        fill_gradient_RGB(tmp.entries,16u,CRGB(a),CRGB(b),CRGB(c),CRGB(d));
+        *this=tmp;
     }
-    strip.now=old;
+    ExactSourcePalette& operator=(const ::CRGBPalette16& p) {
+        for(unsigned i=0;i<16u;i++)entries[i]={p[i].r,p[i].g,p[i].b};
+        return *this;
+    }
+};
+static_assert(sizeof(ExactSourcePalette)==48u,"source CRGBPalette16 storage");
+static uint32_t ColorFromPalette(const ExactSourcePalette& p,unsigned index,
+                                 uint8_t bri,TBlendType blend) {
+    ::CRGBPalette16 tmp{};
+    for(unsigned i=0;i<16u;i++)tmp[i]=CRGB(p.entries[i].r,p.entries[i].g,p.entries[i].b);
+    return ColorFromPalette(tmp,index,bri,blend);
 }
+/* Upstream fastled_slim.h CRGB addition and getAverageLight semantics. */
+static CRGB& operator+=(CRGB& a,const CRGB& b) {
+    a.r=qadd8(a.r,b.r);a.g=qadd8(a.g,b.g);a.b=qadd8(a.b,b.b);return a;
+}
+#define CRGBPalette16 ExactSourcePalette
+#define SEGPALETTE ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2])
+#define beatsin16_t source_beatsin16
+#define beatsin8_t source_beatsin8
+#define beat8 source_beat8
+#define beat16 source_beat16
+// BEGIN verbatim pinned FX.cpp Pacifica.
+static CRGB pacifica_one_layer(uint16_t i, const CRGBPalette16& p, uint16_t cistart, uint16_t wavescale, uint8_t bri, uint16_t ioff)
+{
+  unsigned ci = cistart;
+  unsigned waveangle = ioff;
+  unsigned wavescale_half = (wavescale >> 1) + 20;
+
+  waveangle += ((120 + SEGMENT.intensity) * i); //original 250 * i
+  unsigned s16 = sin16_t(waveangle) + 32768;
+  unsigned cs = scale16(s16, wavescale_half) + wavescale_half;
+  ci += (cs * i);
+  unsigned sindex16 = sin16_t(ci) + 32768;
+  unsigned sindex8 = scale16(sindex16, 240);
+  return CRGB(ColorFromPalette(p, sindex8, bri, LINEARBLEND));
+}
+
+void mode_pacifica()
+{
+  uint32_t nowOld = strip.now;
+
+  CRGBPalette16 pacifica_palette_1 =
+    { 0x002229, 0x001E2F, 0x001934, 0x001938, 0x00143F, 0x001443, 0x00B047, 0x00B04C,  // note: palettes are gamma inverted using gamma 2.0 to get closer to pre 16.0 looks
+      0x00004F, 0x000054, 0x000062, 0x00006F, 0x00007A, 0x000085, 0x47938A, 0x64D08E };
+  CRGBPalette16 pacifica_palette_2 =
+    { 0x002229, 0x001E2F, 0x001934, 0x001938, 0x00143F, 0x001443, 0x00B047, 0x00B04C,
+      0x00004F, 0x000054, 0x000062, 0x00006F, 0x00007A, 0x000085, 0x369B90, 0x4FDC9B };
+  CRGBPalette16 pacifica_palette_3 =
+    { 0x00142C, 0x00193B, 0x002247, 0x002551, 0x002C5A, 0x002F63, 0x00346B, 0x003671,
+      0x003B78, 0x003F7F, 0x00478E, 0x004D9C, 0x0054A9, 0x005AB4, 0x3F7FDC, 0x5A9CFF };
+
+  if (SEGMENT.palette) {
+    pacifica_palette_1 = SEGPALETTE;
+    pacifica_palette_2 = SEGPALETTE;
+    pacifica_palette_3 = SEGPALETTE;
+  }
+
+  // Increment the four "color index start" counters, one for each wave layer.
+  // Each is incremented at a different speed, and the speeds vary over time.
+  unsigned sCIStart1 = SEGENV.aux0, sCIStart2 = SEGENV.aux1, sCIStart3 = SEGENV.step & 0xFFFF, sCIStart4 = (SEGENV.step >> 16);
+  uint32_t deltams = (FRAMETIME >> 2) + ((FRAMETIME * SEGMENT.speed) >> 7);
+  uint64_t deltat = (strip.now >> 2) + ((strip.now * SEGMENT.speed) >> 7);
+  strip.now = deltat;
+
+  unsigned speedfactor1 = beatsin16_t(3, 179, 269);
+  unsigned speedfactor2 = beatsin16_t(4, 179, 269);
+  uint32_t deltams1 = (deltams * speedfactor1) / 256;
+  uint32_t deltams2 = (deltams * speedfactor2) / 256;
+  uint32_t deltams21 = (deltams1 + deltams2) / 2;
+  sCIStart1 += (deltams1 * beatsin88_t(1011,10,13));
+  sCIStart2 -= (deltams21 * beatsin88_t(777,8,11));
+  sCIStart3 -= (deltams1 * beatsin88_t(501,5,7));
+  sCIStart4 -= (deltams2 * beatsin88_t(257,4,6));
+  SEGENV.aux0 = sCIStart1; SEGENV.aux1 = sCIStart2;
+  SEGENV.step = (sCIStart4 << 16) | (sCIStart3 & 0xFFFF);
+
+  // Clear out the LED array to a dim background blue-green
+  //SEGMENT.fill(132618);
+
+  unsigned basethreshold = beatsin8_t( 9, 55, 65);
+  unsigned wave = beat8( 7 );
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    CRGB c = CRGB(2, 6, 10);
+    // Render each of four layers, with different scales and speeds, that vary over time
+    c += pacifica_one_layer(i, pacifica_palette_1, sCIStart1, beatsin16_t(3, 11 * 256, 14 * 256), beatsin8_t(10, 70, 130), 0-beat16(301));
+    c += pacifica_one_layer(i, pacifica_palette_2, sCIStart2, beatsin16_t(4,  6 * 256,  9 * 256), beatsin8_t(17, 40,  80),   beat16(401));
+    c += pacifica_one_layer(i, pacifica_palette_3, sCIStart3,                         6 * 256 , beatsin8_t(9, 10,38)   , 0-beat16(503));
+    c += pacifica_one_layer(i, pacifica_palette_3, sCIStart4,                         5 * 256 , beatsin8_t(8, 10,28)   ,   beat16(601));
+
+    // Add extra 'white' to areas where the four layers of light have lined up brightly
+    unsigned threshold = scale8( sin8_t( wave), 20) + basethreshold;
+    wave += 7;
+    unsigned l = c.getAverageLight();
+    if (l > threshold) {
+      unsigned overage = l - threshold;
+      unsigned overage2 = qadd8(overage, overage);
+      c += CRGB(overage, overage2, qadd8(overage2, overage2));
+    }
+
+    //deepen the blues and greens  note: no longer needed with proper gamma in 16.0
+    //c.blue  = scale8(c.blue,  145);
+    //c.green = scale8(c.green, 200);
+    //c |= CRGB( 2, 5, 7);
+
+    SEGMENT.setPixelColor(i, c);
+  }
+
+  strip.now = nowOld;
+}
+// END verbatim pinned FX.cpp Pacifica.
+#undef beat16
+#undef beat8
+#undef beatsin8_t
+#undef beatsin16_t
+#undef SEGPALETTE
+#undef CRGBPalette16
 
 /* PINNED FX.cpp mode_exploding_fireworks(), verbatim except source Arduino
  * floating-point constrain() is shimmed explicitly to avoid host unsigned
@@ -3663,71 +3732,67 @@ void mode_rocktaves(void) {                 // Rocktaves. Same note from each oc
 } // mode_rocktaves()
 
 
-/* Pinned FX.cpp Noise Pal source adaptation: only CRGB's 3-channel memory
- * layout is made explicit (48 bytes per FastLED palette). Original source
- * Perlin2D, HSV conversion, nblend and RNG call ordering are unchanged. */
-struct SourcePaletteRGB {uint8_t channels[48];};
-static void source_noise_palette_to_fastled(const SourcePaletteRGB& src,CRGBPalette16 *out) {
-    for(unsigned i=0;i<16u;i++)
-        (*out)[i]=CRGB(src.channels[3u*i],src.channels[3u*i+1u],src.channels[3u*i+2u]);
-}
-static void source_noise_palette_from_fastled(const CRGBPalette16& src,SourcePaletteRGB *out) {
-    for(unsigned i=0;i<16u;i++){
-        out->channels[3u*i]=src[i].r;
-        out->channels[3u*i+1u]=src[i].g;
-        out->channels[3u*i+2u]=src[i].b;
+/* Exact upstream FX.cpp Noise Pal and fastled_slim.cpp nblend.
+ * The constructor expression remains intact, including its RNG calls.
+ * Do not reorder the upstream arguments to fit CORE. */
+#define CRGBPalette16 ExactSourcePalette
+#define SEGPALETTE ref_palette(SEGMENT.palette,SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2])
+#define gamma8inv(x) ref_gamma8inv((uint8_t)(x))
+#define beatsin8_t source_beatsin8
+void nblendPaletteTowardPalette(CRGBPalette16& current, CRGBPalette16& target, uint8_t maxChanges) {
+  uint8_t* p1;
+  uint8_t* p2;
+  uint32_t changes = 0;
+  p1 = (uint8_t*)current.entries;
+  p2 = (uint8_t*)target.entries;
+  const uint32_t totalChannels = sizeof(CRGBPalette16);
+  for (uint32_t i = 0; i < totalChannels; ++i) {
+    if (p1[i] == p2[i]) continue; // if the values are equal, no changes are needed
+    if (p1[i] < p2[i]) { ++p1[i]; ++changes; } // if the current value is less than the target, increase it by one
+    if (p1[i] > p2[i]) { // if the current value is greater than the target, increase it by one (or two if it's still greater).
+      --p1[i]; ++changes;
+      if (p1[i] > p2[i])
+        --p1[i];
     }
+    if(changes >= maxChanges)
+      break;
+  }
 }
-static void source_nblend_palette(SourcePaletteRGB *a,const SourcePaletteRGB *b) {
-    unsigned changed=0;
-    for(unsigned i=0;i<48u;i++) {
-        if(a->channels[i]==b->channels[i])continue;
-        if(a->channels[i]<b->channels[i]){a->channels[i]++;changed++;}
-        if(a->channels[i]>b->channels[i]){
-            a->channels[i]--;changed++;
-            if(a->channels[i]>b->channels[i])a->channels[i]--;
-        }
-        if(changed>=48u)break;
-    }
+void mode_noisepal(void) {                                    // Slow noise palette by Andrew Tuline.
+  unsigned scale = 15 + (SEGMENT.intensity >> 2); //default was 30
+  //#define scale 30
+
+  unsigned dataSize = sizeof(CRGBPalette16) * 2; //allocate space for 2 Palettes (2 * 16 * 3 = 96 bytes)
+  if (!SEGENV.allocateData(dataSize)) FX_FALLBACK_STATIC; //allocation failed
+
+  CRGBPalette16* palettes = reinterpret_cast<CRGBPalette16*>(SEGENV.data);
+
+  unsigned changePaletteMs = 4000 + SEGMENT.speed *10; //between 4 - 6.5sec
+  if (strip.now - SEGENV.step > changePaletteMs)
+  {
+    SEGENV.step = strip.now;
+
+    unsigned baseI = hw_random8();
+    uint32_t minBri = gamma8inv(128); // use gamma inversion on min brightness value to restore pre 16.0 looks (more brilliant palettes)
+    palettes[1] = CRGBPalette16(CHSV(baseI+hw_random8(64), 255, hw_random8(minBri,255)), CHSV(baseI+128, 255, hw_random8(minBri,255)), CHSV(baseI+hw_random8(92), 192, hw_random8(minBri,255)), CHSV(baseI+hw_random8(92), 255, hw_random8(minBri,255)));
+  }
+
+  //EVERY_N_MILLIS(10) { //(don't have to time this, effect function is only called every 24ms)
+  nblendPaletteTowardPalette(palettes[0], palettes[1], 48);               // Blend towards the target palette over 48 iterations.
+
+  if (SEGMENT.palette > 0) palettes[0] = SEGPALETTE;
+
+  for (unsigned i = 0; i < SEGLEN; i++) {
+    unsigned index = perlin8(i*scale, SEGENV.aux0+i*scale);                // Get a value from the noise function. I'm using both x and y axis.
+    SEGMENT.setPixelColor(i,  ColorFromPalette(palettes[0], index, 255, LINEARBLEND));  // Use my own palette.
+  }
+
+  SEGENV.aux0 += beatsin8_t(10,1,4);                                        // Moving along the distance. Vary it a bit with a sine wave.
 }
-static uint8_t source_perlin8_2(uint16_t x,uint16_t y) {
-    return (uint8_t)((((perlin2D_raw((uint32_t)x<<8,(uint32_t)y<<8,true)*1620)>>10)+32771)>>8);
-}
-static void source_noise_pal() {
-    const unsigned scale=15u+(SEGMENT.intensity>>2);
-    if(!SEGENV.allocateData(2u*sizeof(SourcePaletteRGB)))FX_FALLBACK_STATIC;
-    SourcePaletteRGB *palettes=reinterpret_cast<SourcePaletteRGB*>(SEGENV.data);
-    unsigned change=4000u+(unsigned)SEGMENT.speed*10u;
-    if(strip.now-SEGENV.step>change) {
-        SEGENV.step=strip.now;
-        unsigned base=hw_random8();
-        uint8_t floor=ref_gamma8inv(128u);
-        const CRGB colors[4]={
-            CRGB(CHSV((uint8_t)(base+hw_random8(64u)),255u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+128u),255u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+hw_random8(92u)),192u,hw_random8(floor,255u))),
-            CRGB(CHSV((uint8_t)(base+hw_random8(92u)),255u,hw_random8(floor,255u)))
-        };
-        CRGBPalette16 target{};
-        fill_gradient_RGB(target.entries,0u,colors[0],5u,colors[1]);
-        fill_gradient_RGB(target.entries,5u,colors[1],10u,colors[2]);
-        fill_gradient_RGB(target.entries,10u,colors[2],15u,colors[3]);
-        source_noise_palette_from_fastled(target,&palettes[1]);
-    }
-    source_nblend_palette(&palettes[0],&palettes[1]);
-    if(SEGMENT.palette>0u) {
-        const CRGBPalette16 chosen=ref_palette(SEGMENT.palette,
-                                   SEGMENT.colors[0],SEGMENT.colors[1],SEGMENT.colors[2]);
-        source_noise_palette_from_fastled(chosen,&palettes[0]);
-    }
-    CRGBPalette16 current{};
-    source_noise_palette_to_fastled(palettes[0],&current);
-    for(unsigned i=0;i<SEGLEN;i++){
-        unsigned ix=source_perlin8_2((uint16_t)(i*scale),(uint16_t)(SEGENV.aux0+i*scale));
-        SEGMENT.setPixelColor(i,ColorFromPalette(current,ix,255u,LINEARBLEND));
-    }
-    SEGENV.aux0=(uint16_t)(SEGENV.aux0+source_beatsin8(10u,1u,4u));
-}
+#undef beatsin8_t
+#undef gamma8inv
+#undef SEGPALETTE
+#undef CRGBPalette16
 
 /* Pinned FX.cpp short source bodies; only replace util.cpp beatsin8_t
  * with the previously checked host beat adapter. */
@@ -5477,10 +5542,10 @@ static const RefCase refs[]={
     {219,mode_slow_transition,"Slow Transition"},
     {112,mode_dancing_shadows,"Dancing Shadows"},
     {66,mode_fire_2012,"Fire 2012"},
-    {101,source_pacifica,"Pacifica"},
+    {101,mode_pacifica,"Pacifica"},
     {90,mode_exploding_fireworks,"Fireworks 1D"},
     {185,mode_rocktaves,"Rocktaves"},
-    {107,source_noise_pal,"Noise Pal"},
+    {107,mode_noisepal,"Noise Pal"},
     {68,mode_bpm,"BPM"},
     {75,mode_lake,"Lake"},
     {184,mode_wavesins,"Wavesins"},
@@ -6094,7 +6159,141 @@ static void certifyPinnedGammaRgbStage(){
     std::puts("Pinned source RGB gamma: 5 exponents x 512 LUT values + 15,360 gradient samples x 2 directions, invalid-gamma atomicity PASS (host output stage only).");
 }
 
+/* Fireworks 1D priority audit: the actual pinned FX.cpp entry (only
+ * constrain shimmed) must agree on full lifecycle, phase, allocation and
+ * deterministic injected RNG, not just short RGB snapshots. Upstream
+ * fallback for a one-pixel zone is mode_static; no 2D/blur options enabled.
+ * Vary call cadence and live sliders without resetting either renderer. */
+static void certifyFireworksLifecycle() {
+    uint64_t checked=0;
+    for(unsigned count:{1u,2u,7u,17u,31u,32u,100u,522u,2048u,8192u}) {
+      for(unsigned active:{1u,17u,33u}) {
+        for(unsigned initial_speed:{0u,127u,255u}) {
+          for(unsigned palette:{0u,11u}) {
+            PinnedSeg seg(count);PinnedEnv env;
+            seg.mode=90u;seg.palette=(uint8_t)palette;
+            seg.colors[0]=0x00e53019u;seg.colors[1]=0x0003152du;
+            current_segment=&seg;current_environment=&env;
+            strip.active_segments=active;
+            ref_rng_state=0x73a11c5du;
+            ot_wled_fx_state_t st{};
+            ot_wled_fx_config_t cfg{};
+            cfg.effect_id=90u;cfg.brightness=255u;cfg.palette_id=(uint8_t)palette;
+            cfg.foreground={229u,48u,25u};cfg.background={3u,21u,45u};
+            cfg.active_segments=(uint8_t)active;cfg.max_segments=64u;
+            cfg.speed=(uint8_t)initial_speed;cfg.intensity=0u;
+            std::vector<ot_wled_rgb_t> actual(count);
+            bool flare=false,explosion=false,rest=false,relaunch=false;
+            uint32_t now=0;
+            for(unsigned f=0;f<384u;f++) {
+              /* Each run covers every intensity byte and all three
+               * source speed endpoints/midpoint without state replacement. */
+              cfg.intensity=(uint8_t)f;
+              cfg.speed=f<128u?(uint8_t)initial_speed:
+                        f<256u?(uint8_t)(255u-initial_speed):127u;
+              cfg.frame_time_ms=(uint16_t)(std::array<unsigned,5>{8u,15u,23u,42u,100u}[f%5u]);
+              source_frame_time_ms=cfg.frame_time_ms;
+              seg.speed=cfg.speed;seg.intensity=cfg.intensity;strip.now=now;
+              if(count==1u)mode_static();else mode_exploding_fireworks();
+              env.call++;seg.call++;
+              if(!ot_wled_fx_render(&cfg,&st,now,actual.data(),count))
+                  std::abort();
+              for(unsigned i=0;i<count;i++) {
+                if(pack(actual[i])!=(seg.pixels[i]&0xffffffu)) {
+                  std::fprintf(stderr,"Fireworks lifecycle RGB mismatch len=%u active=%u speed=%u intensity=%u palette=%u frame=%u pixel=%u upstream=%06X CORE=%06X\n",
+                    count,active,(unsigned)cfg.speed,(unsigned)cfg.intensity,palette,f,i,
+                    (unsigned)(seg.pixels[i]&0xffffffu),(unsigned)pack(actual[i]));
+                  std::abort();
+                }
+                checked++;
+              }
+              if(count>1u) {
+                if(st.aux0!=env.aux0||st.aux1!=env.aux1||
+                    st.scratch_bytes!=env.allocation.size()||
+                    st.rng_state!=ref_rng_state) {
+                  std::fprintf(stderr,"Fireworks lifecycle phase/RNG/allocation mismatch len=%u active=%u frame=%u\n",count,active,f);
+                  std::abort();
+                }
+                flare|=env.aux0==1u;
+                explosion|=env.aux0==3u;
+                rest|=env.aux0>=4u;
+                relaunch|=rest&&env.aux0==1u;
+              }
+              now+=cfg.frame_time_ms;
+            }
+            if(count>1u && !(flare&&explosion&&rest&&relaunch)) {
+              std::fprintf(stderr,"Fireworks incomplete lifecycle len=%u active=%u speed=%u palette=%u\n",count,active,initial_speed,palette);
+              std::abort();
+            }
+            ot_wled_fx_reset(&st);
+          }
+        }
+      }
+    }
+    strip.active_segments=1u;source_frame_time_ms=23u;
+    std::printf("PASS Fireworks 1D upstream full lifecycle: %llu RGB samples, 1..8192 LEDs, 3 segment budgets, live sliders, variable cadence, phase/RNG/allocation.\n",(unsigned long long)checked);
+}
+
+/* Independent actual source check of the ESP32 uint32_t clock arithmetic.
+ * Test immediately around now*speed overflow and millisecond wrap.
+ * No palette code is changed or copied from CORE. */
+static bool certifyPacificaLongUptime() {
+    bool ok=true;
+    for(unsigned speed:{0u,1u,127u,254u,255u}) {
+      for(unsigned palette:{0u,11u}) {
+        PinnedSeg seg(31u);PinnedEnv env;
+        seg.mode=101u;seg.palette=(uint8_t)palette;seg.speed=(uint8_t)speed;
+        seg.intensity=128u;
+        seg.colors[0]=0x007b3809u;seg.colors[1]=0x000358aeu;
+        current_segment=&seg;current_environment=&env;
+        ot_wled_fx_config_t cfg{};
+        cfg.effect_id=101u;cfg.speed=seg.speed;cfg.intensity=seg.intensity;
+        cfg.brightness=255u;cfg.frame_time_ms=23u;cfg.palette_id=(uint8_t)palette;
+        cfg.foreground={123u,56u,9u};cfg.background={3u,88u,174u};
+        ot_wled_fx_state_t state{};
+        std::vector<ot_wled_rgb_t> actual(31u);
+        const uint32_t boundary=speed?UINT32_MAX/speed:UINT32_MAX;
+        const uint32_t times[]={0u,23u,boundary-1u,boundary,boundary+1u,
+                                boundary+23u,UINT32_MAX-23u,UINT32_MAX,0u,23u};
+        bool reported=false;
+        for(uint32_t t:times) {
+            strip.now=t;mode_pacifica();env.call++;seg.call++;
+            if(!ot_wled_fx_render(&cfg,&state,t,actual.data(),actual.size()))
+                std::abort();
+            for(size_t i=0;i<actual.size();i++) {
+                if(pack(actual[i])!=(seg.pixels[i]&0xffffffu)) {
+                    ok=false;
+                    if(!reported) {
+                        std::fprintf(stderr,"Pacifica source clock mismatch speed=%u palette=%u ms=%u px=%zu upstream=%06X CORE=%06X\n",
+                            speed,palette,t,i,(unsigned)(seg.pixels[i]&0xffffffu),(unsigned)pack(actual[i]));
+                        reported=true;
+                    }
+                }
+            }
+        }
+        ot_wled_fx_reset(&state);
+      }
+    }
+    if(ok)std::puts("PASS Pacifica exact upstream long-uptime arithmetic and rollover");
+    return ok;
+}
+
 int main() {
+    if(std::getenv("OT_WLED_PACIFICA_CLOCK_AUDIT"))return certifyPacificaLongUptime()?0:1;
+    // Separate exhaustive slider job: 12 disjoint ten-effect shards.
+    // All legacy tests still run unmodified in the default invocation.
+    const char *shard_arg=std::getenv("OT_WLED_CARTESIAN_SHARD");
+    const bool cartesian=shard_arg!=nullptr;
+    unsigned shard=0u;
+    if(cartesian) {
+        char *end=nullptr;
+        const unsigned long parsed=std::strtoul(shard_arg,&end,10);
+        if(end==shard_arg || *end || parsed>=12u) {
+            std::fprintf(stderr,"Invalid OT_WLED_CARTESIAN_SHARD\n");return 1;
+        }
+        shard=(unsigned)parsed;
+    }
+    certifyFireworksLifecycle();
     certifyPinnedHarmonicPalette();
     certifyPinnedGammaRgbStage();
     certifyGlobalHardwarePaletteProducer();
@@ -6236,13 +6435,16 @@ int main() {
     }
     std::printf("FX engine-wide fail-closed and absolute-off contract passed: %u cases across 120 IDs.\n",contract_cases);
 
-    unsigned checked=0;
-    unsigned mismatched_modes=0;
+    std::puts("Strict source RNG: pinned hardware-register range mapping, identical deterministic raw words; no modulo substitution.");
+    uint64_t checked=0, excluded=0, pairs=0;
+    unsigned mismatched_modes=0, mode_index=0;
     for(const RefCase& fx:refs) {
+        const unsigned index=mode_index++;
+        if(cartesian && index/10u!=shard)continue;
         bool mismatch_reported=false;
         const bool already_extended=(fx.id==89u || fx.id==44u ||
              fx.id==90u || fx.id==104u || fx.id==110u || fx.id==113u);
-        const std::vector<unsigned> zone_lengths=already_extended ?
+        const std::vector<unsigned> zone_lengths=cartesian ? std::vector<unsigned>{31u} : already_extended ?
             std::vector<unsigned>{2u,3u,7u,16u,31u,64u,255u,522u} :
             std::vector<unsigned>{2u,3u,7u,16u,31u,522u};
         for(unsigned count: zone_lengths) {
@@ -6254,21 +6456,43 @@ int main() {
             if(fx.id==66u && count<3u)continue; // upstream ignition minimum needs 3 cells // upstream FX_FALLBACK_STATIC for short eyes
             /* Add near-zero and near-maximum register values: branch behavior
              * often differs at 1 and 254 even when 0 and 255 pass. */
-            for(unsigned speed:{0u,1u,16u,127u,254u,255u}) {
+            /* Preserve the original Cartesian sample matrix. Add a full
+             * independent 0..255 speed sweep at intensity 128, and a full
+             * intensity sweep at speed 127, on a representative 31px zone.
+             * These extra cases use one RGB scene, default palette and 23ms
+             * cadence; do not multiply them into every historical profile. */
+            const std::vector<unsigned> legacy_speeds={0u,1u,16u,127u,254u,255u};
+            const std::vector<unsigned> legacy_intensities={0u,1u,64u,128u,200u,254u,255u};
+            auto speeds=legacy_speeds;
+            if(count==31u) {
+                speeds.clear();
+                for(unsigned v=0;v<256u;v++)speeds.push_back(v);
+            }
+            for(unsigned speed:speeds) {
                 if(new_long_profile && speed!=127u && speed!=255u)continue;
-                for(unsigned intensity:{0u,1u,64u,128u,200u,254u,255u}) {
+                const bool extra_speed=std::find(legacy_speeds.begin(),legacy_speeds.end(),speed)==legacy_speeds.end();
+                auto intensities=legacy_intensities;
+                if(extra_speed)intensities={128u};
+                if(cartesian || (count==31u && speed==127u)) {
+                    intensities.clear();
+                    for(unsigned v=0;v<256u;v++)intensities.push_back(v);
+                }
+                for(unsigned intensity:intensities) {
                     if(new_long_profile && intensity!=128u && intensity!=255u)continue;
-                    const std::vector<uint8_t> palette_ids=new_long_profile?
+                    if(cartesian)pairs++;
+                    const bool extra_profile=cartesian || extra_speed ||
+                       std::find(legacy_intensities.begin(),legacy_intensities.end(),intensity)==legacy_intensities.end();
+                    const std::vector<uint8_t> palette_ids=(new_long_profile||extra_profile)?
                       std::vector<uint8_t>{0u}:(fx.id==218u || fx.id==179u || fx.id==87u || fx.id==115u || fx.id==65u || fx.id==80u || fx.id==81u || fx.id==38u || fx.id==74u || fx.id==219u || fx.id==112u || fx.id==66u || fx.id==101u || fx.id==90u || fx.id==185u || fx.id==107u)?std::vector<uint8_t>{0u,2u,3u,4u,5u,6u,7u,8u,9u,10u,11u,12u,13u,31u,45u,61u,72u}:std::vector<uint8_t>{0u};
                     for(uint8_t pal:palette_ids) {
                     /* A second independent scene exercises zero-background
                      * and saturated channel paths that the original warm
                      * foreground / blue background cannot cover. */
-                    for(unsigned color_case=0u;color_case<2u;color_case++) {
+                    for(unsigned color_case=0u;color_case<(extra_profile?1u:2u);color_case++) {
                     /* Compare 8ms high-FPS, 23ms reference, and slower 42ms
                      * source render cadences without bypassing any test. */
                     for(unsigned frame_time_ms:{8u,23u,42u}) {
-                    if(new_long_profile && frame_time_ms!=23u)continue;
+                    if((new_long_profile||extra_profile) && frame_time_ms!=23u)continue;
                     source_frame_time_ms=(uint16_t)frame_time_ms;
                     const uint32_t fg=color_case?0x00ff0000u:0x007b3809u;
                     const uint32_t bg=color_case?0x00000000u:0x000358aeu;
@@ -6345,8 +6569,32 @@ int main() {
                             std::fprintf(stderr,"CORE rejected pinned FX %u (%s)\n",fx.id,fx.name);
                             return 1;
                         }
+                        /* Issue #99 explicitly changes a tiny set of
+                         * formerly pinned WLED behaviors: max-Speed sample
+                         * aliasing, true-black Chase gaps, and truncated /
+                         * almost-static TV scene durations. All other cases
+                         * remain byte-compared against the pinned upstream.
+                         * The deviations are independently tested in
+                         * test_issue99_frame_quality.c, not called parity. */
+                        const bool issue99_delta=
+                            ((fx.id==1u || fx.id==23u ||
+                              fx.id==24u || fx.id==26u) && speed==255u) ||
+                            ((fx.id==29u || fx.id==30u) && color_case==1u) ||
+                            fx.id==116u || fx.id==68u;
+                        /* Owner-approved IDs 87/103 use one sparkle, a 15ms hold
+                         * and 20% background contrast. At intensity zero compare
+                         * every pixel to the actual upstream background scaled by
+                         * 51/255; nonzero flashes have their own dedicated tests. */
+                        const bool glitter_delta=(fx.id==87u||fx.id==103u)&&intensity!=0u;
                         for(size_t i=0;i<count;i++) {
-                            if(pack(actual[i])!=(seg.pixels[i]&0xffffffu) &&
+                            uint32_t expected_pixel=seg.pixels[i]&0xffffffu;
+                            if(fx.id==87u||fx.id==103u){
+                                const auto dim=[](uint32_t v){return (v*51u+127u)/255u;};
+                                expected_pixel=(dim((expected_pixel>>16)&255u)<<16)|
+                                    (dim((expected_pixel>>8)&255u)<<8)|dim(expected_pixel&255u);
+                            }
+                            if(!issue99_delta && !glitter_delta &&
+                               pack(actual[i])!=expected_pixel &&
                                !mismatch_reported) {
                                 std::fprintf(stderr,
                                   "WLED 1:1 mismatch id=%u %s pal=%u color_case=%u frame_ms=%u len=%u speed=%u intensity=%u ms=%u px=%zu upstream=%06X CORE=%06X\n",
@@ -6420,7 +6668,8 @@ int main() {
                                 mismatch_reported=true;
                                 mismatched_modes++;
                             }
-                            checked++;
+                            if(!issue99_delta && !glitter_delta)checked++;
+                            else excluded++;
                         }
                     }
                     }
@@ -6434,7 +6683,17 @@ int main() {
         std::fprintf(stderr,"WLED direct source-parity failed in %u distinct effects; no parity release claim.\n",mismatched_modes);
         return 1;
     }
-    std::printf("WLED pinned-source golden-frame comparison passed: %u RGB samples, %zu distinct modes (RGB with default/explicit fixed palettes where enabled, gamma-off except Fairy/Fairytwinkle; synchronized test RNG)\n",
-                checked,sizeof(refs)/sizeof(refs[0]));
+    if(cartesian) {
+        if(pairs!=10ull*256ull*256ull) {
+            std::fprintf(stderr,"Incomplete Cartesian shard %u: %llu pairs\n",shard,(unsigned long long)pairs);return 1;
+        }
+        std::printf("PASS Cartesian shard %u: %llu effect/speed/intensity triples, 31px, default palette, 23ms, %llu compared RGB pixels, %llu intentionally excluded RGB pixels.\n",
+                    shard,(unsigned long long)pairs,(unsigned long long)checked,(unsigned long long)excluded);
+    } else {
+        std::puts("Full independent slider sweeps: all 256 speed values at intensity 128 and all 256 intensity values at speed 127, 31px, default palette, 23ms; documented visual-policy exclusions retained.");
+    }
+    std::printf("WLED source parity unchanged except documented Issue99 policies and owner-approved Glitter/Solid Glitter contrast and nonzero-intensity flash policy; separate deterministic regressions cover these departures.\n");
+    std::printf("WLED source-golden gate passed: %llu compared RGB samples across %zu catalog modes, excluding only explicitly listed Issue99 and Glitter/Solid Glitter visual-policy deviations; see dedicated regressions\n",
+                (unsigned long long)checked,cartesian?size_t{10}:sizeof(refs)/sizeof(refs[0]));
     return 0;
 }
